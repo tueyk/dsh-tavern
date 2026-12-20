@@ -36,6 +36,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".CloudArchiveActivity"
+            android:exported="false"
+            android:label="云端存档"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density" />
+
         <service
             android:name=".TavernService"
             android:exported="false"

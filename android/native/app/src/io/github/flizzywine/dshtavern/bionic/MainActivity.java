@@ -128,7 +128,9 @@ public final class MainActivity extends Activity {
         applySettledWebInsets(false);
     };
     private volatile SessionNotifier.Diagnostics notifyDiagCache;
-    private final Runnable deferredApkCheck = () -> send(TavernService.ACTION_APK_CHECK);
+    private final Runnable deferredApkCheck = () -> {
+        if (!TavernService.SELF_HOSTED_BUILD) send(TavernService.ACTION_APK_CHECK);
+    };
     private final ThermalMonitor.Listener thermalListener = (throttled, status) -> {
         if (nativeBridge != null) nativeBridge.pushThermalState(throttled, status);
         if (activityStarted && !TavernService.uiWebVisible) {
@@ -142,6 +144,14 @@ public final class MainActivity extends Activity {
 
     private void send(String action) {
         startForegroundService(TavernService.intent(this, action));
+    }
+
+    private void openCloudArchive() {
+        try {
+            startActivity(new Intent(this, CloudArchiveActivity.class));
+        } catch (Throwable t) {
+            Toast.makeText(this, "无法打开云端存档，请重试", Toast.LENGTH_SHORT).show();
+        }
     }
 
     @Override
@@ -628,7 +638,7 @@ public final class MainActivity extends Activity {
         startStop = segment(track, "停止", v -> send("running".equals(TavernService.phase) || "starting".equals(TavernService.phase)
                 || "preparing".equals(TavernService.phase) ? TavernService.ACTION_STOP : TavernService.ACTION_START));
 
-        heading(c, "更新");
+        heading(c, TavernService.SELF_HOSTED_BUILD ? "更新（自维护版已关闭官方更新）" : "更新");
         LinearLayout updates = card(c, 0);
         updateStatusRow = row(updates, 0);
         updateStatusDot = new View(this);
@@ -653,6 +663,15 @@ public final class MainActivity extends Activity {
             render();
         });
         updateAction = secondary(updateButtonsRow, "立即更新", true, v -> onUpdateAction());
+
+        heading(c, "云端存档");
+        LinearLayout cloudCard = card(c, 0);
+        cloudCard.setPadding(dp(16), dp(12), dp(16), dp(14));
+        TextView cloudDesc = label(cloudCard, 13, MUTED, false);
+        cloudDesc.setText("备份和恢复酒馆数据。上传或恢复前会先停止酒馆。");
+        cloudDesc.setPadding(0, 0, 0, dp(10));
+        Button cloudOpen = primary(cloudCard, "打开云端存档", v -> openCloudArchive());
+        cloudOpen.setTextSize(15);
 
         heading(c, "局域网访问");
         LinearLayout lan = card(c, 0);
@@ -776,11 +795,13 @@ public final class MainActivity extends Activity {
         rescueHint.setText("不用启动酒馆也能按板块或具体条目导出存档、人物卡、世界书和设置（.dshtransfer，不含 API key），流式写盘防内存溢出；程序损坏时支持原始数据兜底。");
         rescueHint.setPadding(dp(4), 0, dp(4), dp(10));
         divider(advanced);
-        listRow(advanced, "DSH 运行环境", INK, v -> startRuntimeList());
-        runtimeHint = label(advanced, 12, MUTED, false);
-        runtimeHint.setText("切换不同版本的内置 DSH 运行时（按需下载，已下载版本支持离线切回，覆盖安装新版安装包时自动保留兼容的已选版本）。");
-        runtimeHint.setPadding(dp(4), 0, dp(4), dp(10));
-        divider(advanced);
+        if (!TavernService.SELF_HOSTED_BUILD) {
+            listRow(advanced, "DSH 运行环境", INK, v -> startRuntimeList());
+            runtimeHint = label(advanced, 12, MUTED, false);
+            runtimeHint.setText("切换不同版本的内置 DSH 运行时（按需下载，已下载版本支持离线切回，覆盖安装新版安装包时自动保留兼容的已选版本）。");
+            runtimeHint.setPadding(dp(4), 0, dp(4), dp(10));
+            divider(advanced);
+        }
         listRow(advanced, "修复酒馆", INK, v -> confirmRepair());
         TextView repairHint = label(advanced, 12, MUTED, false);
         repairHint.setText("进不去酒馆、反复退出或更新出错时先试这个：清理更新残留，检查并修好写坏的存档和设置，重新解出程序文件。存档、人物卡和设置都保留。");
@@ -1205,6 +1226,11 @@ public final class MainActivity extends Activity {
         set(statusTitle, err != null ? "出错了" : TavernService.status);
         StringBuilder s = new StringBuilder();
         if (err != null) s.append(err);
+        if (!TavernService.syncBlockedMessage.isEmpty()
+                && System.currentTimeMillis() - TavernService.syncBlockedAt < 10_000L) {
+            if (s.length() > 0) s.append('\n');
+            s.append(TavernService.syncBlockedMessage);
+        }
         if ("running".equals(phase)) {
             long minutes = (System.currentTimeMillis() - TavernService.runningSince) / 60000;
             s.append("已运行 ").append(minutes).append(" 分钟 · 内存 ").append(memoryMbCached()).append(" MB");
@@ -1244,7 +1270,17 @@ public final class MainActivity extends Activity {
         restart.setEnabled("running".equals(phase) || "failed".equals(phase) || "stopped".equals(phase));
 
         String msg = TavernService.updateMessage;
-        if (updateBusy) {
+        if ("disabled".equals(us)) {
+            show(updateStatusRow, false);
+            set(updateText, msg.isEmpty() ? "此版本为自维护构建，官方更新已关闭。" : msg);
+            if (updateText.getCurrentTextColor() != MUTED) updateText.setTextColor(MUTED);
+            if (updateText.getPaddingLeft() != 0 || updateText.getPaddingTop() != 0) {
+                updateText.setPadding(0, 0, 0, 0);
+            }
+            show(updateText, true);
+            show(updateBar, false);
+            show(updateButtonsRow, false);
+        } else if (updateBusy) {
             String busyTitle = "checking".equals(us) ? "正在检查更新"
                     : "downloading".equals(us) ? "正在下载更新"
                     : "installing".equals(us) ? "正在安装更新"

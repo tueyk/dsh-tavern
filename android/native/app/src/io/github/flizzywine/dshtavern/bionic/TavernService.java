@@ -69,6 +69,8 @@ import java.util.zip.ZipOutputStream;
  * 所有操作在一个串行线程里执行；界面通过静态字段读取状态。
  */
 public final class TavernService extends Service {
+    /** 自维护改包：禁用官方安装包更新、源码热更和官方运行时下载，避免覆盖同步 UI/引擎。 */
+    static final boolean SELF_HOSTED_BUILD = true;
     static final int PORT = 3081;
     static final String ACTION_START = "start", ACTION_STOP = "stop", ACTION_RESTART = "restart", ACTION_EXIT = "exit",
             ACTION_CHECK = "check", ACTION_SOURCE_UPDATE = "source-update",
@@ -77,12 +79,15 @@ public final class TavernService extends Service {
             ACTION_RESCUE_LIST = "rescue-list", ACTION_RESCUE_EXPORT = "rescue-export",
             ACTION_RESCUE_CLEANUP = "rescue-cleanup",
             ACTION_RUNTIME_LIST = "runtime-list", ACTION_RUNTIME_SWITCH = "runtime-switch",
-            ACTION_RUNTIME_REMOVE = "runtime-remove";
+            ACTION_RUNTIME_REMOVE = "runtime-remove",
+            ACTION_SYNC_RUN = "sync-run", ACTION_SYNC_ANSWER = "sync-answer", ACTION_SYNC_CANCEL = "sync-cancel";
     static final String EXTRA_RESCUE_SELECTION = "rescueSelection",
             EXTRA_RESCUE_INCLUDE_IMAGES = "rescueIncludeImages",
             EXTRA_RESCUE_RAW_ONLY = "rescueRawOnly",
             EXTRA_RUNTIME_ID = "runtimeId",
             EXTRA_RUNTIME_JSON = "runtimeJson";
+    static final String EXTRA_SYNC_CONFIRM_ID = "syncConfirmId";
+    static final String EXTRA_SYNC_CONFIRM_OK = "syncConfirmOk";
     static final String PREFS = "launcher";
     // 新版安装包的发布信息：先读 GitHub raw（不滞后），失败再读 jsDelivr。与酒馆 Release 解耦，发新酒馆版本不影响它。
     static final String[] APK_FEEDS = {
@@ -125,8 +130,9 @@ public final class TavernService extends Service {
     static volatile List<String> lanIps = Collections.emptyList();
     static volatile String lanError;
     // 更新
-    static volatile String updateState = "idle"; // idle checking up-to-date source apk needs-apk updating downloading ready installing error
-    static volatile String updateMessage = "";
+    static volatile String updateState = SELF_HOSTED_BUILD ? "disabled" : "idle"; // idle checking up-to-date source apk needs-apk updating downloading ready installing error disabled
+    static volatile String updateMessage = SELF_HOSTED_BUILD
+            ? "此版本为自维护构建，官方应用内更新、源码热更新与运行时下载已关闭。" : "";
     static volatile JSONObject apkRelease;
     static volatile String apkFile;
     // 启动页自动检查到的新版安装包：需要弹窗提示时非空（已排除用户跳过的版本）。
@@ -156,6 +162,11 @@ public final class TavernService extends Service {
     private static final ArrayDeque<String> tail = new ArrayDeque<>();
 
     private final ExecutorService ops = Executors.newSingleThreadExecutor();
+    private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
+    private volatile SyncRunner syncRunner;
+    private volatile boolean syncActive;
+    static volatile String syncBlockedMessage = "";
+    static volatile long syncBlockedAt;
     private final LanProxy lanProxy = new LanProxy();
     private volatile List<String> trustedLanIps = Collections.emptyList();
     private volatile Process process;
@@ -204,6 +215,7 @@ public final class TavernService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        syncRunner = new SyncRunner(this);
         root = new File(getFilesDir(), "t");
         NotificationManager nm = getSystemService(NotificationManager.class);
         nm.createNotificationChannel(new NotificationChannel(CHANNEL, "酒馆服务", NotificationManager.IMPORTANCE_LOW));
@@ -263,11 +275,15 @@ public final class TavernService extends Service {
         if (notice != null) openIntent.putExtra(MainActivity.EXTRA_SHOW_UPDATE, true);
         PendingIntent open = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         PendingIntent exit = PendingIntent.getService(this, 1, intent(this, ACTION_EXIT), PendingIntent.FLAG_IMMUTABLE);
+        PendingIntent cloud = PendingIntent.getActivity(this, 3, new Intent(this, CloudArchiveActivity.class),
+                PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        String shownText = syncActive ? "云端存档处理中…" : text;
         Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setContentTitle("DSH Tavern Beta")
-                .setContentText(text)
+                .setContentText(shownText)
                 .setSmallIcon(statIcon())
                 .setContentIntent(open)
+                .addAction(new Notification.Action.Builder(null, "云端存档", cloud).build())
                 .addAction(new Notification.Action.Builder(null, "退出", exit).build())
                 .setOngoing(true);
         if (notice != null) b.setSubText("有新版安装包 " + notice.optString("versionName"));
@@ -283,6 +299,34 @@ public final class TavernService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null || intent.getAction() == null ? ACTION_START : intent.getAction();
+        if (SELF_HOSTED_BUILD && (ACTION_APK_CHECK.equals(action) || ACTION_CHECK.equals(action)
+                || ACTION_SOURCE_UPDATE.equals(action) || ACTION_DOWNLOAD_APK.equals(action)
+                || ACTION_RUNTIME_LIST.equals(action) || ACTION_RUNTIME_SWITCH.equals(action)
+                || ACTION_RUNTIME_REMOVE.equals(action))) {
+            updateState = "disabled";
+            updateMessage = "此版本为自维护构建，官方应用内更新、源码热更新与运行时下载已关闭。";
+            apkNotice = null;
+            apkRelease = null;
+            return START_STICKY;
+        }
+        if (ACTION_SYNC_RUN.equals(action)) {
+            ops.execute(this::handleSyncRun);
+            return START_STICKY;
+        }
+        if (ACTION_SYNC_ANSWER.equals(action)) {
+            final String id = intent != null ? intent.getStringExtra(EXTRA_SYNC_CONFIRM_ID) : null;
+            final boolean ok = intent != null && intent.getBooleanExtra(EXTRA_SYNC_CONFIRM_OK, false);
+            ops.execute(() -> {
+                if (syncRunner != null) syncRunner.answerConfirm(id, ok);
+            });
+            return START_STICKY;
+        }
+        if (ACTION_SYNC_CANCEL.equals(action)) {
+            ops.execute(() -> {
+                if (syncRunner != null) syncRunner.cancel();
+            });
+            return START_STICKY;
+        }
         // 安装包检查、救援只读扫描与缓存清理不排进串行线程，不打断运行中的酒馆服务。
         if (ACTION_APK_CHECK.equals(action)) {
             new Thread(this::apkCheck, "apk-check").start();
@@ -312,6 +356,13 @@ public final class TavernService extends Service {
 
     private void handle(String action, String rescueSelection, boolean rescueIncludeImages, boolean rescueRawOnly,
                         String runtimeId, String runtimeJson) {
+        if (syncActive && isSyncBlockedAction(action)) {
+            syncBlockedMessage = "云端存档进行中，暂不能" + actionLabel(action);
+            syncBlockedAt = System.currentTimeMillis();
+            log("云端存档进行中，已拒绝：" + action);
+            notify(status);
+            return;
+        }
         try {
             switch (action) {
                 case ACTION_START:
@@ -442,11 +493,185 @@ public final class TavernService extends Service {
         }
     }
 
+    // ---------------------------------------------------------------- 云端存档（同步引擎）
+
+    static void submitSync(Context context, JSONObject request) {
+        SyncRunner.enqueueRequest(request);
+        Intent intent = new Intent(context, TavernService.class).setAction(ACTION_SYNC_RUN);
+        context.startForegroundService(intent);
+    }
+
+    static void sendSyncAnswer(Context context, String id, boolean ok) {
+        Intent intent = new Intent(context, TavernService.class).setAction(ACTION_SYNC_ANSWER)
+                .putExtra(EXTRA_SYNC_CONFIRM_ID, id)
+                .putExtra(EXTRA_SYNC_CONFIRM_OK, ok);
+        context.startService(intent);
+    }
+
+    static void cancelSync(Context context) {
+        context.startService(new Intent(context, TavernService.class).setAction(ACTION_SYNC_CANCEL));
+    }
+
+    private boolean isSyncBlockedAction(String action) {
+        return ACTION_START.equals(action) || ACTION_RESTART.equals(action)
+                || ACTION_EXIT.equals(action) || ACTION_CHECK.equals(action)
+                || ACTION_SOURCE_UPDATE.equals(action) || ACTION_DOWNLOAD_APK.equals(action)
+                || ACTION_LAN_SYNC.equals(action) || ACTION_FACTORY_RESET.equals(action)
+                || ACTION_REPAIR.equals(action) || ACTION_RESCUE_EXPORT.equals(action)
+                || ACTION_RUNTIME_SWITCH.equals(action) || ACTION_RUNTIME_REMOVE.equals(action);
+    }
+
+    private static String actionLabel(String action) {
+        if (ACTION_START.equals(action)) return "启动酒馆";
+        if (ACTION_RESTART.equals(action)) return "重启酒馆";
+        if (ACTION_EXIT.equals(action)) return "退出酒馆服务";
+        if (ACTION_CHECK.equals(action)) return "检查更新";
+        if (ACTION_SOURCE_UPDATE.equals(action)) return "执行更新";
+        if (ACTION_DOWNLOAD_APK.equals(action)) return "下载安装包";
+        if (ACTION_LAN_SYNC.equals(action)) return "切换局域网访问";
+        if (ACTION_FACTORY_RESET.equals(action)) return "重置数据";
+        if (ACTION_REPAIR.equals(action)) return "修复酒馆";
+        if (ACTION_RESCUE_EXPORT.equals(action)) return "导出存档";
+        if (ACTION_RUNTIME_SWITCH.equals(action)) return "切换运行环境";
+        if (ACTION_RUNTIME_REMOVE.equals(action)) return "删除运行环境";
+        return "执行该操作";
+    }
+
+    private static String safeSyncMessage(Throwable t) {
+        if (t == null) return "未知错误";
+        String message = t.getMessage();
+        if (message == null || message.isEmpty()) message = t.getClass().getSimpleName();
+        message = message.replace('\r', ' ').replace('\n', ' ').trim();
+        return message.length() > 160 ? message.substring(0, 160) : message;
+    }
+
+    private void finishSyncPreflightError(String op, String code, String message) {
+        if (syncRunner != null) syncRunner.failPreflight(op, code, message);
+        syncActive = false;
+        applyWakeLock();
+        notify(status);
+        log("云端存档未开始：" + code);
+    }
+
+    private void handleSyncRun() {
+        if (syncRunner == null) return;
+        if (syncActive || SyncRunner.isRunning()) {
+            // The sync thread publishes its result right before the ops-thread completion callback;
+            // retry once the callback clears syncActive instead of dropping a just-queued request.
+            if (syncActive && !SyncRunner.isRunning()) {
+                try {
+                    ops.execute(this::handleSyncRun);
+                } catch (Throwable ignored) {
+                }
+            }
+            return;
+        }
+        final JSONObject uiRequest = SyncRunner.takeQueuedRequest();
+        if (uiRequest == null) return;
+        final String op = uiRequest.optString("op", "");
+        syncActive = true;
+        syncRunner.beginPreflight(op);
+        applyWakeLock();
+        notify("云端存档处理中");
+        try {
+            String recoveryError = SyncRunner.ensureStartable(this);
+            if (recoveryError != null) {
+                finishSyncPreflightError(op, "RECOVERY_FAILED", recoveryError);
+                return;
+            }
+            if ("upload".equals(op) || "restore".equals(op)) {
+                String refusal = quiesceForSync(uiRequest.optBoolean("confirmedStop", false));
+                if (refusal != null) {
+                    finishSyncPreflightError(op, "TAVERN_NOT_QUIESCENT", refusal);
+                    return;
+                }
+            }
+        } catch (Throwable t) {
+            finishSyncPreflightError(op, "PREPARE_FAILED", "同步前检查失败：" + safeSyncMessage(t));
+            return;
+        }
+        try {
+            syncExecutor.execute(() -> {
+                try {
+                    syncRunner.runTask(uiRequest);
+                } catch (Throwable t) {
+                    syncRunner.failRun(op, "INTERNAL_ERROR", "同步引擎内部错误");
+                }
+                try {
+                    ops.execute(() -> {
+                        syncActive = false;
+                        applyWakeLock();
+                        notify(status);
+                        log("云端存档任务结束：" + op);
+                    });
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable t) {
+            finishSyncPreflightError(op, "ENGINE_BUSY", "同步线程不可用，请重试");
+        }
+    }
+
+    /**
+     * Quiesce Tavern before upload/restore. Never force-kills a running Tavern process:
+     * generation/update/start/stop in progress or a graceful-stop timeout refuses the sync.
+     */
+    private String quiesceForSync(boolean confirmedStop) throws Exception {
+        if (maintenanceBusy || rescueExporting) return "酒馆正在维护或导出，请等完成后再同步";
+        if ("updating".equals(updateState) || "downloading".equals(updateState)
+                || "installing".equals(updateState)) {
+            return "酒馆正在更新，请等完成后再同步";
+        }
+        if (process == null) {
+            if ("preparing".equals(phase) || "starting".equals(phase) || "updating".equals(phase)
+                    || "stopping".equals(phase)) {
+                return "酒馆正在启动、更新或停止，请稍后再试";
+            }
+            wantRunning = false;
+            return null;
+        }
+        if (activeTurnsCount > 0) return "酒馆有进行中的生成或写入任务，请等完成后再试";
+        if (!"running".equals(phase)) return "酒馆正在启动或停止，请稍后再试";
+        if (!confirmedStop) return "同步会先停止酒馆，请确认后再继续";
+        error = null;
+        wantRunning = false;
+        stopping = true;
+        stopLanProxy();
+        trustedLanIps = Collections.emptyList();
+        setPhase("stopping", "正在停止酒馆");
+        Process p = process;
+        p.destroy();
+        try {
+            if (!p.waitFor(15, TimeUnit.SECONDS)) {
+                error = "酒馆未能在 15 秒内正常退出，未开始同步；请稍后重试";
+                setPhase("failed", "停止酒馆超时");
+                return "酒馆未能在 15 秒内正常退出，未开始同步";
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return "同步前停止酒馆被中断，请重试";
+        }
+        process = null;
+        url = null;
+        activeTurnsCount = 0;
+        LiveStatusController.get(this).clearNow();
+        stopLanProxy();
+        trustedLanIps = Collections.emptyList();
+        killLingeringServerNodes();
+        applyWakeLock();
+        setPhase("stopped", "已停止（同步前）");
+        return null;
+    }
+
     @Override
     public void onDestroy() {
         wantRunning = false;
         exited = true;
         activeTurnsCount = 0;
+        syncActive = false;
+        SyncRunner runner = syncRunner;
+        if (runner != null) runner.shutdown();
+        syncExecutor.shutdownNow();
         LiveStatusController.get(this).clearNow();
         ThermalMonitor.get(this).stop();
         stopLanProxy();
@@ -481,16 +706,17 @@ public final class TavernService extends Service {
         boolean alwaysHold = prefs().getBoolean("wakelockAlways", false);
         boolean startingOrPreparing = "preparing".equals(phase) || "starting".equals(phase) || "updating".equals(phase);
         boolean lanActive = prefs().getBoolean("lanAccess", false) && !lanIps.isEmpty();
+        boolean maintenance = maintenanceBusy || rescueExporting || syncActive;
         boolean need = WakeLockArbiter.shouldHold(
                 enabled,
                 alwaysHold,
                 process != null,
                 startingOrPreparing,
-                maintenanceBusy || rescueExporting,
+                maintenance,
                 activeTurnsCount,
                 lanActive
         );
-        if (!enabled || (process == null && !startingOrPreparing && !maintenanceBusy && !rescueExporting)) {
+        if (!enabled || (process == null && !startingOrPreparing && !maintenance)) {
             wakeArbiter.releaseImmediately();
         } else {
             wakeArbiter.sync(need);
@@ -1498,6 +1724,13 @@ public final class TavernService extends Service {
     }
 
     private void startServer() throws Exception {
+        String recoveryError = SyncRunner.ensureStartable(this);
+        if (recoveryError != null) {
+            wantRunning = false;
+            error = recoveryError;
+            setPhase("failed", "存档恢复未完成");
+            return;
+        }
         ensurePayload(false);
         syncAgyProfileBundle();
         File dsh = new File(root, "home/.dsh-tavern");
@@ -1609,6 +1842,10 @@ public final class TavernService extends Service {
         lastExit = (fatalHint != null ? fatalHint + "，" : "") + "退出码 " + code + (code > 128 ? "（信号 " + (code - 128) + "）" : "") + "，"
                 + new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date());
         if (stopping || !wantRunning) return;
+        if (syncActive) {
+            log("云端存档进行中，酒馆退出后不自动重启");
+            return;
+        }
         // 意外退出：系统杀后台子进程（Android 12+ phantom process）、内存不足或程序崩溃。5 分钟内最多自动重启 3 次。
         long now = System.currentTimeMillis();
         synchronized (crashes) {

@@ -668,6 +668,21 @@ export function createApplicationUpdater(options) {
   }
 
   async function check(checkOptions = {}) {
+    // Self-hosted Android builds ship our own sync UI/engine. Official in-app and source
+    // updates must never advertise or replace them; only an explicitly redesigned self-host
+    // update channel may re-enable updating.
+    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
+      const identity = await localIdentity(true)
+      const current = await statusWithIdentity(identity)
+      return {
+        ...current,
+        phase: current.phase === 'update-available' ? 'up-to-date' : current.phase,
+        updateSource: resolveUpdateSource(checkOptions?.source),
+        updateAvailable: false,
+        inAppUpdateDisabled: true,
+        checkWarning: '此版本为自维护构建，官方应用内更新与源码热更新已关闭。',
+      }
+    }
     const refreshedProxy = refreshSystemProxy()
     if (refreshedProxy?.source) record('proxy', { source: refreshedProxy.source, summary: refreshedProxy.summary ? refreshedProxy.summary.replace(/\/\/.*@/, '//') : undefined, note: describeProxy(refreshedProxy) })
     const identity = await localIdentity(true)
@@ -708,6 +723,9 @@ export function createApplicationUpdater(options) {
   }
 
   async function start(startOptions = {}) {
+    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
+      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
+    }
     const refreshedProxy = refreshSystemProxy()
     if (refreshedProxy?.source) record('proxy', { source: refreshedProxy.source, summary: refreshedProxy.summary ? refreshedProxy.summary.replace(/\/\/.*@/, '//') : undefined, note: describeProxy(refreshedProxy) })
     const currentIdentity = await localIdentity()
@@ -908,6 +926,9 @@ export function createApplicationUpdater(options) {
   }
 
   async function inspectOffline(archivePath) {
+    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
+      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
+    }
     if (!archivePath || typeof archivePath !== 'string') throw new Error('缺少离线安装包文件路径')
     const info = await inspectOfflineArchive(archivePath)
     const identity = await localIdentity(true)
@@ -974,6 +995,9 @@ export function createApplicationUpdater(options) {
   }
 
   async function startOffline(archivePath, { cleanupArchive = true } = {}) {
+    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
+      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
+    }
     const currentIdentity = await localIdentity()
     if (currentIdentity.pluginManaged) {
       throw new Error('请返回日常 Profile，通过酒馆启动器更新。')

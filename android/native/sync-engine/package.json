@@ -1,0 +1,16 @@
+{
+  "name": "dsht-sync-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "dsht-sync-engine": "bin/dsht-sync-engine.mjs"
+  },
+  "description": "dsh-tavern 安卓内嵌云端存档的端到端加密同步引擎",
+  "engines": {
+    "node": ">=24.22.3"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

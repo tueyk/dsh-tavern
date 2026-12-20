@@ -670,15 +670,21 @@ test('Windows 原生更新提前提示独立后台，不改变可更新状态，
   assert.equal(launchArgs[launchArgs.indexOf('--desktop-pids') + 1], '125,126')
 })
 
-test('APK 整体分发时不启动应用内更新，提示在启动页更新；检查更新照常', async () => {
+test('自维护 APK 通道关闭官方应用内更新、检查提示与离线包更新', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-tavern-apk-'))
   try {
     let spawned = false
     const updater = createApplicationUpdater({ dataRoot: path.join(root, 'data'), sourceRoot: root, runtimeHost: 'cli', updateChannel: 'apk',
       ...verifiedUpdate, spawnProcess() { spawned = true; throw new Error('must not spawn') } })
-    await assert.rejects(updater.start(), /启动页.*检查更新.*存档和设置会保留/)
+    await assert.rejects(updater.start(), /自维护构建.*官方应用内更新与源码热更新已关闭/)
+    await assert.rejects(updater.startOffline('/nonexistent'), /自维护构建/)
+    await assert.rejects(updater.inspectOffline('/nonexistent'), /自维护构建/)
     assert.equal(spawned, false)
-    assert.ok(['update-available', 'up-to-date'].includes((await updater.check()).phase))
+    const checked = await updater.check()
+    assert.equal(checked.inAppUpdateDisabled, true)
+    assert.equal(checked.updateAvailable, false)
+    assert.ok(['idle', 'up-to-date'].includes(checked.phase))
+    assert.match(checked.checkWarning, /官方应用内更新与源码热更新已关闭/)
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
