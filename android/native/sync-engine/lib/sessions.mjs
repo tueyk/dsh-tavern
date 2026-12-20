@@ -1,6 +1,6 @@
 import zlib from 'node:zlib'
 import { SyncError, fail } from './errors.mjs'
-import { encodePathPrefix, materializeTokens } from './bindings.mjs'
+import { encodePathPrefix, isAbsolutePortablePath, materializeFsPath } from './bindings.mjs'
 
 export const SESSION_LOG_NAME = /^session\.v(\d+)\.jsonl(\.zstd)?$/
 
@@ -85,7 +85,7 @@ export function rewriteSessionLog(buffer, { zstd = false, mode, rootSet }) {
   if (typeof header.cwd === 'string') {
     header.cwd = mode === 'encode'
       ? encodePathPrefix(header.cwd, rootSet)
-      : materializeTokens(header.cwd, rootSet)
+      : materializeFsPath(header.cwd, rootSet)
     if (header.cwd === '') header.cwd = undefined
   }
   const rewritten = Buffer.from(JSON.stringify(header) + rest, 'utf8')
@@ -94,8 +94,7 @@ export function rewriteSessionLog(buffer, { zstd = false, mode, rootSet }) {
 
 export function validateSessionLogBuffer(buffer, { zstd = false } = {}) {
   const header = readSessionLogHeader(buffer, zstd)
-  if (header.cwd !== undefined && !header.cwd.startsWith('/') &&
-      !header.cwd.startsWith('${')) {
+  if (header.cwd !== undefined && !isAbsolutePortablePath(header.cwd)) {
     throw new SyncError('SESSION_LOG_INVALID', '会话日志头 cwd 不是绝对路径')
   }
   return header

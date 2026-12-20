@@ -1473,6 +1473,7 @@ function formatTavernReasoningText(text, options = {}) {
 // @include features/scene-images.js
 // @include modules/view-tabs.js
 // @include features/settings.js
+// @include features/cloud-archive.js
 // @include features/vertex-region.js
 // @include features/decision-models.js
 // @include features/provider-routing.js
@@ -2045,6 +2046,7 @@ function clipReplayCore() {
                     label: function () { return globalThis.__dshTavernI18n?.isZh?.() === false ? "About" : "关于"; }
                 }, TavernAboutSection); });
             }, "dsh-tavern: about settings section");
+            registerCloudArchiveSection(ctx, slots);
 			// 系统提示词与卡片工作台性格在「预设」标签页（preset-hub.js）。
 
 			presetLibraryFeature.register({ ctx: ctx, appendMention: appendMention });

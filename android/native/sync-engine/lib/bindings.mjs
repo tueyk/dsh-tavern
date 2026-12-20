@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { SyncError } from './errors.mjs'
-import { isPlainObject, normalizeSlash } from './util.mjs'
+import { isPlainObject } from './util.mjs'
 
 export const ROOT_TOKENS = Object.freeze({
   home: '${HOME}',
@@ -9,12 +9,43 @@ export const ROOT_TOKENS = Object.freeze({
 })
 
 const PATH_KEYS = new Set(['path', 'cwd', 'root', 'workspacePath'])
+const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/
+const WINDOWS_UNC = /^\\\\[^\\/]+[\\/][^\\/]+/
+
+export function isWindowsPath(value) {
+  return typeof value === 'string' && (WINDOWS_DRIVE.test(value) || WINDOWS_UNC.test(value))
+}
+
+export function isAbsolutePortablePath(value) {
+  return typeof value === 'string' && value.length > 0
+    && (value.startsWith('/') || value.startsWith('${') || isWindowsPath(value))
+}
+
+function toForward(value) {
+  let out = String(value).replaceAll('\\', '/')
+  if (/^[A-Za-z]:\/$/.test(out)) return out
+  out = out.replace(/\/+$/, '')
+  return out || '/'
+}
+
+function rootSuffix(value, entry, normalized) {
+  const root = entry.path
+  const cmp = entry.windows ? normalized.toLowerCase() : normalized
+  const rootCmp = entry.windows ? root.toLowerCase() : root
+  if (cmp === rootCmp) return ''
+  if (rootCmp === '/') return normalized
+  if (root.endsWith('/')) {
+    return cmp.startsWith(rootCmp) ? normalized.slice(root.length - 1) : null
+  }
+  if (cmp.startsWith(rootCmp + '/')) return normalized.slice(root.length)
+  return null
+}
 
 function assertAbsolute(name, value) {
   if (typeof value !== 'string' || value.length === 0) {
     throw new SyncError('ROOT_INVALID', `${name} 不能为空`)
   }
-  if (!value.startsWith('/')) {
+  if (!value.startsWith('/') && !isWindowsPath(value)) {
     throw new SyncError('ROOT_INVALID', `${name} 必须是绝对路径`)
   }
   return value
@@ -23,12 +54,18 @@ function assertAbsolute(name, value) {
 /** Build a root set whose entries are sorted longest path first. */
 export function createRootSet({ home, dshHome, appRoot }) {
   const entries = [
-    { role: 'home', token: ROOT_TOKENS.home, path: normalizeSlash(assertAbsolute('home', home)) },
-    { role: 'dshHome', token: ROOT_TOKENS.dshHome, path: normalizeSlash(assertAbsolute('dshHome', dshHome)) },
-    { role: 'appRoot', token: ROOT_TOKENS.appRoot, path: normalizeSlash(assertAbsolute('appRoot', appRoot)) },
+    { role: 'home', token: ROOT_TOKENS.home, raw: assertAbsolute('home', home) },
+    { role: 'dshHome', token: ROOT_TOKENS.dshHome, raw: assertAbsolute('dshHome', dshHome) },
+    { role: 'appRoot', token: ROOT_TOKENS.appRoot, raw: assertAbsolute('appRoot', appRoot) },
   ]
-  entries.sort((a, b) => b.path.length - a.path.length || a.role.localeCompare(b.role))
-  return entries
+  const roots = entries.map(entry => ({
+    role: entry.role,
+    token: entry.token,
+    path: toForward(entry.raw),
+    windows: isWindowsPath(entry.raw),
+  }))
+  roots.sort((a, b) => b.path.length - a.path.length || a.role.localeCompare(b.role))
+  return roots
 }
 
 export function rootObject(rootSet) {
@@ -38,10 +75,11 @@ export function rootObject(rootSet) {
 }
 
 export function encodePathPrefix(value, rootSet) {
-  if (typeof value !== 'string' || !value.startsWith('/')) return value
+  if (typeof value !== 'string' || !isAbsolutePortablePath(value)) return value
+  const normalized = toForward(value)
   for (const entry of rootSet) {
-    if (value === entry.path) return entry.token
-    if (value.startsWith(entry.path + '/')) return entry.token + value.slice(entry.path.length)
+    const suffix = rootSuffix(value, entry, normalized)
+    if (suffix !== null) return entry.token + suffix
   }
   return value
 }
@@ -52,22 +90,51 @@ export function materializeTokens(value, targetRootSet) {
   // Tokens are distinct; replace longer target paths first only matters after tokens become paths,
   // so simply replace each token exactly once.
   for (const entry of targetRootSet) out = out.split(entry.token).join(entry.path)
+  // A Windows root has no leading slash, while a POSIX root does. A token after
+  // `file://` must not gain a fourth slash when restored onto a POSIX device.
+  out = out.replaceAll('file:////', 'file:///')
   return out
 }
 
 export function materializePathValue(value, targetRootSet) {
-  return materializeTokens(value, targetRootSet)
+  return materializeFsPath(value, targetRootSet)
+}
+
+/** Materialize a plain filesystem path in the target root's native separator style. */
+export function materializeFsPath(value, targetRootSet) {
+  if (typeof value !== 'string') return value
+  let out = value
+  for (const entry of targetRootSet) {
+    if (!out.includes(entry.token)) continue
+    const style = entry.windows ? '\\' : '/'
+    const rootPath = entry.windows ? entry.path.replaceAll('/', '\\') : entry.path
+    const parts = out.split(entry.token)
+    out = parts[0] + parts.slice(1).map(part => rootPath + part.replace(/[\\/]+/g, style)).join('')
+  }
+  return out
 }
 
 /** Replace source roots anywhere in a generated text file (e.g. .tavern-entry.mjs). */
 export function replaceRootsAnywhere(text, sourceRootSet) {
   let out = text
-  for (const entry of sourceRootSet) out = out.split(entry.path).join(entry.token)
+  for (const entry of sourceRootSet) {
+    const variants = new Set([entry.path])
+    if (entry.windows) variants.add(entry.path.replaceAll('/', '\\'))
+    for (const variant of variants) {
+      const pattern = escapeRegExp(variant) + '((?:[\\/][^\\s"\'`<>()\\[\\]{},;]*)*)'
+      const flags = entry.windows ? 'gi' : 'g'
+      out = out.replace(new RegExp(pattern, flags), (match, tail) => entry.token + tail.replaceAll('\\', '/'))
+    }
+  }
   return out
 }
 
 export function materializeTokensAnywhere(text, targetRootSet) {
   return materializeTokens(text, targetRootSet)
+}
+
+function escapeRegExp(value) {
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function mapJsonStrings(value, fn) {
@@ -88,7 +155,7 @@ export function encodeWorkspaceJson(value, sourceRootSet) {
 }
 
 export function decodeWorkspaceJson(value, targetRootSet) {
-  return mapJsonStrings(value, item => materializeTokens(item, targetRootSet))
+  return mapJsonStrings(value, item => materializeFsPath(item, targetRootSet))
 }
 
 export function encodeCordisPatch(text, sourceRootSet) {

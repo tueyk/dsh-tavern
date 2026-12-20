@@ -507,6 +507,18 @@ export function serviceDshArgs(bindHost, port) {
 }
 
 export async function startService() {
+  if (RUNTIME_HOST === 'cli') {
+    const prestate = await serviceState()
+    if (!prestate.unknownPid && !prestate.record) {
+      try {
+        const { recoverCloudArchiveBeforeStart } = await import('./cloud-archive-recovery.mjs')
+        const recovered = await recoverCloudArchiveBeforeStart()
+        if (recovered?.recovered) console.log('已恢复上次未完成的云端存档替换。')
+      } catch (error) {
+        throw new Error(`无法恢复上次未完成的云端存档替换：${error?.message || error}`)
+      }
+    }
+  }
   verifyProfile()
   ensureSidebarDefaults()
   const timeoutMs = startupTimeoutMs(RUNTIME_HOST)

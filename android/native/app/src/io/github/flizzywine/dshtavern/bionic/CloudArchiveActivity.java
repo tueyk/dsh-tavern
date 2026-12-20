@@ -880,7 +880,7 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private String sourceLabel(String source) {
-        if ("phone_upload".equals(source)) return "手机上传";
+        if ("phone_upload".equals(source) || "pc_upload".equals(source) || "local_upload".equals(source)) return "本地上传";
         if ("vps_initial".equals(source) || "initial_import".equals(source)) return "初始导入";
         if ("local_backup".equals(source)) return "本机备份";
         if (source == null || source.isEmpty()) return "未知来源";

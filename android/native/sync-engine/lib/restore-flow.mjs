@@ -8,9 +8,14 @@ import { createPortableManifest } from './scope.mjs'
 import { pathExists } from './util.mjs'
 
 function isWithinOrEqual(child, parent) {
-  const c = path.resolve(child)
-  const p = path.resolve(parent)
+  const c = comparablePath(child)
+  const p = comparablePath(parent)
   return c === p || c.startsWith(p + path.sep)
+}
+
+function comparablePath(value) {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
 /**

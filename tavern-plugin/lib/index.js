@@ -21,6 +21,7 @@ import { resolveMvuClassification } from './domain/mvu-classification.js'
 import { mergeDerivedAutoClassification } from './domain/mvu-derived-graph.js'
 import {createTavernClientAssets} from './domain/tavern-client-assets.js'
 import { registerTavernHttpRoutes } from './http/routes.js'
+import { createCloudArchiveHandlers } from './cloud-archive-host.js'
 import { createStCompatGateway } from './st-compat/http-gateway.js'
 import { verifyPublicHostname } from './http/public-hostname.js'
 import { installChatAnswerBootPatch } from './domain/chat-answer-boot-patch.js'
@@ -3179,6 +3180,7 @@ export async function apply(ctx, config) {
       }
     })(),
     createImageCharacterHandlers({ ctx, pluginApi }))
+  Object.assign(rpcHandlers, createCloudArchiveHandlers({ sourceRoot }))
   const stageSwitch = createStageSwitch(stageRuntime)
   // A card update the program stopped in the middle of (killed, power lost) is put back as it was before.
   // Defer startup scan until after the HTTP listener is ready so it never competes with boot.

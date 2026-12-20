@@ -224,7 +224,7 @@ export async function stageRestore({
   assertManifestCompatible(manifest)
   const stagingAbs = path.resolve(stagingDir)
   const targetAbs = targetDshHome ? path.resolve(targetDshHome) : null
-  if (targetAbs && (stagingAbs === targetAbs || stagingAbs.startsWith(targetAbs + path.sep))) {
+  if (targetAbs && isWithinOrEqual(stagingAbs, targetAbs)) {
     fail('STAGING_INSIDE_TARGET', 'staging 目录不能在酒馆数据根内')
   }
   await fs.mkdir(stagingAbs, { recursive: true, mode: 0o700 })
@@ -329,9 +329,14 @@ function rollbackName(index) {
 }
 
 function isWithinOrEqual(child, parent) {
-  const c = path.resolve(child)
-  const p = path.resolve(parent)
+  const c = comparablePath(child)
+  const p = comparablePath(parent)
   return c === p || c.startsWith(p + path.sep)
+}
+
+function comparablePath(value) {
+  const resolved = path.resolve(value)
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
 }
 
 async function lstatOrNull(target) {
