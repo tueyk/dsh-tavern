@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Initialize or rotate the access token for the dsh-tavern cloud-save sync service.
+
+The access token is printed exactly once to stdout; only its SHA-256 is written to config.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+
+DEFAULT_CONFIG = "/etc/dsht-sync/config.json"
+DEFAULT_DATA_DIR = "/var/lib/dsht-sync"
+
+
+def sha256_hex(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def write_config(path: Path, config: dict) -> None:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            fd = -1
+            handle.write(json.dumps(config, indent=2, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+        os.chmod(path, 0o600)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_name)
+        except FileNotFoundError:
+            pass
+
+
+def new_token() -> str:
+    return secrets.token_urlsafe(32)
+
+
+def initial_config(args, token: str) -> dict:
+    return {
+        "listen_host": args.host,
+        "listen_port": int(args.port),
+        "base_path": args.base_path,
+        "data_dir": os.path.abspath(args.data_dir),
+        "token_sha256": sha256_hex(token),
+        "max_snapshots": 10,
+        "gc_ttl_seconds": 86400,
+    }
+
+
+def print_token_once(token: str, rotated: bool) -> None:
+    action = "已轮换并写入配置" if rotated else "已写入配置"
+    print(
+        f"{action}（配置文件仅保存 SHA-256，权限 0600）。\n"
+        "以下访问令牌只显示这一次，请立即输入手机「云端存档」页面的访问令牌栏，不要留在日志里：\n"
+        f"{token}"
+    )
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", default=DEFAULT_CONFIG)
+    parser.add_argument("--data-dir", default=DEFAULT_DATA_DIR)
+    parser.add_argument("--host", default="127.0.0.1")
+    parser.add_argument("--port", type=int, default=9451)
+    parser.add_argument("--base-path", default="/cloud-save")
+    parser.add_argument("--rotate-token", action="store_true", help="replace token_sha256 in existing config and print new token once")
+    parser.add_argument("--force", action="store_true", help="overwrite an existing config with a fresh one (does not delete data)")
+    args = parser.parse_args(argv)
+    path = Path(args.config)
+
+    if args.rotate_token:
+        if not path.is_file():
+            print(f"配置文件不存在：{path}", file=sys.stderr)
+            return 2
+        try:
+            config = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(config, dict):
+                raise ValueError("config is not an object")
+        except Exception as error:
+            print(f"读取配置失败：{error}", file=sys.stderr)
+            return 2
+        token = new_token()
+        config["token_sha256"] = sha256_hex(token)
+        write_config(path, config)
+        print_token_once(token, True)
+        return 0
+
+    if path.exists() and not args.force:
+        print(
+            f"配置文件已存在：{path}。未做修改，也不会重新显示令牌；"
+            "需要更换令牌请使用 --rotate-token（旧设备会立即失效）。",
+            file=sys.stderr,
+        )
+        return 2
+
+    token = new_token()
+    config = initial_config(args, token)
+    data_dir = Path(config["data_dir"])
+    data_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    try:
+        os.chmod(data_dir, 0o700)
+    except OSError:
+        pass
+    write_config(path, config)
+    print_token_once(token, False)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

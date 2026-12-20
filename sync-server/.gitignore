@@ -1,0 +1,6 @@
+# Python 缓存
+__pycache__/
+*.py[cod]
+
+# 本地测试失败或中断时留在源码目录的临时目录
+/dsht-sync-test-*/

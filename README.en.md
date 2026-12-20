@@ -21,6 +21,8 @@ Faster · More stable · More alive · Works with any model · Playable on mobil
 
 [![Watch the 3-minute live demo: SillyTavern-compatible, faster, more stable, more alive](docs/images/readme/promo-video.jpg)](https://www.bilibili.com/video/BV1MHaU6NE7S/)
 
+> **Self-maintained fork notice:** This branch adds Android cloud archive sync to DSH Tavern. Archives and local backups are stored in plaintext (including credentials) and protected by an access token; official in-app updates are disabled for self-hosted builds. The sync server source and deployment notes are in [`sync-server/README.md`](sync-server/README.md). The website, installation, and update links below still point to the upstream project.
+
 - **Compatible with the SillyTavern ecosystem**: Character cards, worldbooks, presets, regex styling, MVU, and Tavern Helper scripts work out of the box upon import.
 - **Faster**: ~10 seconds per turn, with over 95% prompt cache hit rate.
 - **More stable**: Status bars never lose formatting. Variables are settled in the background by rules with per-turn update results and independent retries on failure; updates and reinstalls preserve your data.
