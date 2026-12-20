@@ -141,7 +141,7 @@ import { createScriptLibrary } from './domain/script-library.js'
 import { sessionEvents } from './domain/session-events.js'
 import { setAgentResolver } from './domain/agent-lookup.js'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { acquireHostSession, readHostSessionEvents, withHostAgent } from './host/sessions.js'
+import { acquireHostSession, holdHostSessionTurns, readHostSessionEvents, withHostAgent } from './host/sessions.js'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { createBackgroundAgentRunner, executeBackgroundCompaction } from './background-agent-runner.js'
@@ -1220,7 +1220,7 @@ export async function apply(ctx, config) {
     sync: cardPluginRuntime.sync,
   })
   // An open page asks for the browser halves of the plugins Tavern just enabled or removed (page-plugin-graph.js).
-  const pagePluginGraph = createPagePluginGraph({ modules: () => ctx.get('clientModules'), sync: cardPluginRuntime.sync, pluginsDir: userPluginPaths(dataRoot).plugins })
+  const pagePluginGraph = createPagePluginGraph({ modules: () => ctx.get('clientModules'), sync: cardPluginRuntime.syncIfChanged || cardPluginRuntime.sync, pluginsDir: userPluginPaths(dataRoot).plugins })
   const cardPlugins = createCardPlugins({ dataRoot, cardPaths: () => fileResources.list('card'), pluginsDir: userPluginPaths(dataRoot).plugins, keyOf: castAssets.keyOf,
     journalPath: cardPluginRuntime.journalPath })
   // tavernUi.packAssetUrl: a card plugin's files from the 其他 folders of the packs its card binds.
@@ -1877,6 +1877,7 @@ export async function apply(ctx, config) {
     worldBooks, presetLibrary, importPreset, runtimePresets, promptDocuments,
     prepareTextImport, readTavernSettings, updateTavernSettings, tavernRemoteAssets, mvuDiagnostics,
     compatibilityDiagnostics, apiDiagnostics, displayRuntimeStore, performanceDiagnostics, requestPerformance,
+    runtimeLogs,
     applicationUpdater, fullTemplateRuntime, gameFootprint, chatPersistence, readChat, readChatRevision,
     chatForSession, rawWriteChat, updateChat, conversationRegistry, adoptConversationConfiguration,
     settlementJobs, importDrafts, tavernPresetSetup,
@@ -2242,6 +2243,7 @@ export async function apply(ctx, config) {
     store: {
       chatForSession: candidateContextReader.forSession,
       stateForSession: sessionStateForSession,
+      headerForSession: chatHeaderForSession,
       readChat: candidateContextReader.read,
       readCard: (path, chat) => chat ? readChatCard(chat) : readCard(path),
       readCardExtensions: readCardExtensions,
@@ -2849,6 +2851,7 @@ export async function apply(ctx, config) {
   ctx.on('agent/disposed', agent => { if (agent?.id) foregroundSessionReaper.forget(agent.id) })
 
   const foregroundSessionRotation = createForegroundSessionRotation({
+    holdHostSessionTurns,
     chats: { forSession: chatForSession, read: chatPersistence.readReadOnly, update: updateChat },
     conversationRegistry,
     sessions: sessionStore,

@@ -37,7 +37,7 @@ export function scheduleRuntimeHistoryRecovery(index, startedBefore, {
       restoreChat: chat => presetLibrary.restoreChat(chat),
       writeChat,
       syncSummary: async chat => {
-        try { await requestPerformance.stage('recovery.registry-sync', () => conversationRegistry.sync(chat, { metadataOnly: true })) }
+        try { await requestPerformance.stage('recovery.registry-sync', () => conversationRegistry.sync(chat, { metadataOnly: true, knownIndex: index })) }
         catch (error) { logger.warn('dsh-tavern: 会话摘要索引同步失败，将在下次启动修复:', String(error?.message || error)) }
       },
       // Work started since startup belongs to this process.
@@ -70,10 +70,10 @@ export async function recoverRuntimeHistory(index, {recoverRegeneration,readSlic
     if (isCancelled()) return
     await new Promise(resolve => {
       if (shouldYield()) {
-        const t = setTimeout(resolve, 60)
+        const t = setTimeout(resolve, 150)
         t.unref?.()
       } else {
-        setImmediate(resolve)
+        setTimeout(resolve, 4)
       }
     })
     if (isCancelled()) return
