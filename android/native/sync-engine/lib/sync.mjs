@@ -8,6 +8,8 @@ import { SyncError, fail } from './errors.mjs'
 import { createPortableManifest } from './scope.mjs'
 import { validateManifestShape } from './manifest.mjs'
 
+const MANIFEST_LIST_CONCURRENCY = 4
+
 export function keysForVault(record, vaultKey) {
   return deriveSubkeys(record, vaultKey)
 }
@@ -20,29 +22,36 @@ export async function listCloudSnapshots({ api, vaultRecord, vaultKey, keys }) {
   const subkeys = keys || keysForVault(vaultRecord, vaultKey)
   const meta = await api.getMeta()
   const metas = await api.listSnapshots()
-  const snapshots = []
-  for (const snapshotMeta of metas) {
-    const bytes = await api.getSnapshotManifest(snapshotMeta.id)
-    let manifest
-    try {
-      manifest = decryptManifest(subkeys, vaultRecord.vaultId, snapshotMeta.id, bytes)
-      validateManifestShape(manifest)
-    } catch (error) {
-      if (error instanceof SyncError && [
-        'MANIFEST_UNSUPPORTED_VERSION', 'MANIFEST_FORMAT_INVALID',
-      ].includes(error.code)) {
-        snapshots.push({ meta: snapshotMeta, unsupported: true, error })
-        continue
+  const snapshots = new Array(metas.length)
+  let nextIndex = 0
+  async function loadOne() {
+    while (nextIndex < metas.length) {
+      const index = nextIndex++
+      const snapshotMeta = metas[index]
+      const bytes = await api.getSnapshotManifest(snapshotMeta.id)
+      let manifest
+      try {
+        manifest = decryptManifest(subkeys, vaultRecord.vaultId, snapshotMeta.id, bytes)
+        validateManifestShape(manifest)
+      } catch (error) {
+        if (error instanceof SyncError && [
+          'MANIFEST_UNSUPPORTED_VERSION', 'MANIFEST_FORMAT_INVALID',
+        ].includes(error.code)) {
+          snapshots[index] = { meta: snapshotMeta, unsupported: true, error }
+          continue
+        }
+        throw error
       }
-      throw error
+      snapshots[index] = {
+        meta: snapshotMeta,
+        manifest,
+        summary: manifest.summary,
+        contentDigest: manifest.contentDigest,
+      }
     }
-    snapshots.push({
-      meta: snapshotMeta,
-      manifest,
-      summary: manifest.summary,
-      contentDigest: manifest.contentDigest,
-    })
   }
+  const workers = Math.min(MANIFEST_LIST_CONCURRENCY, metas.length)
+  await Promise.all(Array.from({ length: workers }, () => loadOne()))
   return { meta, snapshots }
 }
 
