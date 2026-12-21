@@ -62,6 +62,8 @@ async function startFakeCloud() {
         return json(201, { ok: true, vault: state.vault })
       }
       if (req.method === 'POST' && pathname === '/v1/chunks/present') {
+        // Keep the helper job alive long enough for the status-page probes below.
+        await delay(400)
         const body = JSON.parse((await readBuffer(req)).toString('utf8'))
         return json(200, { ok: true, present: (body.ids || []).filter(id => state.chunks.has(id)) })
       }
@@ -147,6 +149,22 @@ function postJson(url, body) {
   })
 }
 
+function httpGetText(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(url, { method: 'GET', headers }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(Buffer.from(chunk)))
+      res.on('end', () => resolve({
+        status: res.statusCode,
+        contentType: String(res.headers['content-type'] || ''),
+        text: Buffer.concat(chunks).toString('utf8'),
+      }))
+    })
+    req.on('error', reject)
+    req.end()
+  })
+}
+
 function delay(ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
 }
@@ -155,10 +173,25 @@ async function waitForHelperJob(port, jobId) {
   const deadline = Date.now() + 25_000
   let lastError = null
   const confirmed = new Set()
+  let statusPageProbed = false
   while (Date.now() < deadline) {
     try {
       const response = await postJson(`http://127.0.0.1:${port}/api/dsh-tavern/cloudArchiveJob`, { jobId })
       if (response?.ok && response.job) {
+        if (!statusPageProbed) {
+          statusPageProbed = true
+          const page = await httpGetText(`http://127.0.0.1:${port}/`, { Accept: 'text/html,application/xhtml+xml' })
+          assert.equal(page.status, 200)
+          assert.match(page.contentType, /text\/html/)
+          assert.match(page.text, /正在处理云端存档/)
+          const api = await httpGetText(`http://127.0.0.1:${port}/api/dsh-tavern/runtime-generation`, { Accept: '*/*' })
+          assert.equal(api.status, 503)
+          assert.match(api.contentType, /application\/json/)
+          assert.match(api.text, /TAVERN_RESTARTING/)
+          const apiPage = await httpGetText(`http://127.0.0.1:${port}/api/dsh-tavern/runtime-generation`, { Accept: 'text/html' })
+          assert.equal(apiPage.status, 503)
+          assert.match(apiPage.text, /TAVERN_RESTARTING/)
+        }
         const job = response.job
         if (job.pendingConfirm && !confirmed.has(job.pendingConfirm.id)) {
           confirmed.add(job.pendingConfirm.id)

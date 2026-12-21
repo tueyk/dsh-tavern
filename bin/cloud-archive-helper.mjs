@@ -14,6 +14,7 @@ import {
   cloudArchivePaths, publicCloudArchiveJob, readCloudArchiveState, readJsonFile,
   resolveCliRoots, writeCloudArchiveState, writeJsonFile,
 } from './cloud-archive-state.mjs'
+import { acceptsHtmlNavigation, WAITING_PAGE_HTML } from './cloud-archive-status-page.mjs'
 import { recoverCloudArchiveBeforeStart } from './cloud-archive-recovery.mjs'
 import { isPortOpen, readPidRecord, stopRecordedService } from './service-stop.mjs'
 import { resolveBindHost, resolveServicePort } from './service-address.mjs'
@@ -95,6 +96,16 @@ function sendJson(res, status, value) {
   res.end(body)
 }
 
+function sendWaitingPage(res, headOnly = false) {
+  const body = WAITING_PAGE_HTML
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  })
+  res.end(headOnly ? undefined : body)
+}
+
 let activeServer = null
 let engineChild = null
 let cancelRequested = false
@@ -155,6 +166,10 @@ async function startStatusServer(bindHost, port) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost')
     if (req.method !== 'POST') {
+      if (!url.pathname.startsWith('/api/') && acceptsHtmlNavigation(req)) {
+        sendWaitingPage(res, req.method === 'HEAD')
+        return
+      }
       sendJson(res, 503, { ok: false, error: { code: 'TAVERN_RESTARTING', message: '酒馆正在处理云端存档，稍后会自动恢复。' } })
       return
     }
