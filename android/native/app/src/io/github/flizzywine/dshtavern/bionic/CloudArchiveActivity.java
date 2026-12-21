@@ -602,8 +602,13 @@ public final class CloudArchiveActivity extends Activity {
         if (!running) {
             progressBar.setVisibility(View.GONE);
             progressText.setText("");
-            statusText.setText(currentStatus);
-            statusBox.setVisibility(currentStatus.trim().isEmpty() ? View.GONE : View.VISIBLE);
+            String text = currentStatus;
+            String restartNote = TavernService.syncRestartNote;
+            if (restartNote != null && !restartNote.trim().isEmpty()) {
+                text = text.trim().isEmpty() ? restartNote : text + "\n" + restartNote;
+            }
+            statusText.setText(text);
+            statusBox.setVisibility(text.trim().isEmpty() ? View.GONE : View.VISIBLE);
             return;
         }
         statusBox.setVisibility(View.VISIBLE);

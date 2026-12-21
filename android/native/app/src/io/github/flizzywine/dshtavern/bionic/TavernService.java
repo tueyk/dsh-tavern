@@ -165,8 +165,10 @@ public final class TavernService extends Service {
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private volatile SyncRunner syncRunner;
     private volatile boolean syncActive;
+    private boolean syncRestartTavern;
     static volatile String syncBlockedMessage = "";
     static volatile long syncBlockedAt;
+    static volatile String syncRestartNote = "";
     private final LanProxy lanProxy = new LanProxy();
     private volatile List<String> trustedLanIps = Collections.emptyList();
     private volatile Process process;
@@ -570,6 +572,7 @@ public final class TavernService extends Service {
         if (uiRequest == null) return;
         final String op = uiRequest.optString("op", "");
         syncActive = true;
+        syncRestartTavern = false;
         syncRunner.beginPreflight(op);
         applyWakeLock();
         notify("云端存档处理中");
@@ -580,11 +583,14 @@ public final class TavernService extends Service {
                 return;
             }
             if ("upload".equals(op) || "restore".equals(op)) {
+                boolean wasRunning = process != null && "running".equals(phase);
+                syncRestartNote = "";
                 String refusal = quiesceForSync(uiRequest.optBoolean("confirmedStop", false));
                 if (refusal != null) {
                     finishSyncPreflightError(op, "TAVERN_NOT_QUIESCENT", refusal);
                     return;
                 }
+                syncRestartTavern = wasRunning;
             }
         } catch (Throwable t) {
             finishSyncPreflightError(op, "PREPARE_FAILED", "同步前检查失败：" + safeSyncMessage(t));
@@ -603,12 +609,42 @@ public final class TavernService extends Service {
                         applyWakeLock();
                         notify(status);
                         log("云端存档任务结束：" + op);
+                        restartTavernAfterSync();
                     });
                 } catch (Throwable ignored) {
                 }
             });
         } catch (Throwable t) {
             finishSyncPreflightError(op, "ENGINE_BUSY", "同步线程不可用，请重试");
+            restartTavernAfterSync();
+        }
+    }
+
+    /**
+     * Bring the tavern back after upload/restore — including failure, cancellation and identical
+     * results — but only when this task stopped a tavern that was running before it began.
+     */
+    private void restartTavernAfterSync() {
+        if (!syncRestartTavern) return;
+        syncRestartTavern = false;
+        if (exited || syncActive) return;
+        wantRunning = true;
+        syncRestartNote = "酒馆正在自动重新启动…";
+        log("云端存档结束，自动重新启动酒馆");
+        try {
+            startServer();
+            if (process != null) {
+                syncRestartNote = "酒馆已自动重新启动，返回主界面即可进入酒馆。";
+                log("云端存档结束后酒馆已重新启动");
+            } else {
+                syncRestartNote = "酒馆未能自动重新启动：" + (error != null ? error : "请返回主界面手动启动");
+                log("云端存档结束后酒馆自动重启未完成：" + (error != null ? error : ""));
+            }
+        } catch (Throwable t) {
+            error = "酒馆自动重启失败：" + safeSyncMessage(t);
+            setPhase("failed", "自动重启失败");
+            syncRestartNote = "酒馆未能自动重新启动：" + safeSyncMessage(t);
+            log("云端存档结束后重启酒馆失败：" + safeSyncMessage(t));
         }
     }
 
