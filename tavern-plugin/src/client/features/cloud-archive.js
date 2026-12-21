@@ -175,18 +175,32 @@ function CloudArchiveSection() {
     const [tokenInput, setTokenInput] = React.useState("");
     const [changingToken, setChangingToken] = React.useState(false);
     const [busy, setBusy] = React.useState(false);
+    const [listLoading, setListLoading] = React.useState(false);
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const mountedRef = React.useRef(true);
     const pollTokenRef = React.useRef(0);
     const answeredConfirmRef = React.useRef("");
+    const listRequestRef = React.useRef(null);
 
-    async function refreshList() {
-        const data = await cloudArchiveRpc("cloudArchiveList", {}, { timeoutMs: 120000 });
-        if (!mountedRef.current) return data;
-        setListData(data);
-        setSelected(function (previous) { return cloudArchivePickSelection(data, previous); });
-        return data;
+    function refreshList() {
+        if (listRequestRef.current) return listRequestRef.current;
+        const request = (async function () {
+            setListLoading(true);
+            try {
+                const data = await cloudArchiveRpc("cloudArchiveList", {}, { timeoutMs: 120000 });
+                if (mountedRef.current) {
+                    setListData(data);
+                    setSelected(function (previous) { return cloudArchivePickSelection(data, previous); });
+                }
+                return data;
+            } finally {
+                listRequestRef.current = null;
+                if (mountedRef.current) setListLoading(false);
+            }
+        })();
+        listRequestRef.current = request;
+        return request;
     }
 
     async function followJob(jobId) {
@@ -421,7 +435,7 @@ function CloudArchiveSection() {
             h("button", { type: "button", className: "dsh-tavern-btn", style: { marginLeft: 8 }, disabled: busy || jobActive, onClick: function () { setChangingToken(true); setServerUrlInput(status.serverUrl || ""); setTokenInput(""); setError(""); setNotice(""); } }, "更换访问令牌")),
         h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", margin: "12px 0" } },
             h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || jobActive, onClick: function () { void startUpload(); } }, "上传为新存档"),
-            h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || jobActive, onClick: function () { setError(""); void refreshList().catch(function (listError) { setError(String(listError && listError.message || listError)); }); } }, "查看存档列表"),
+            h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || jobActive || listLoading, onClick: function () { setError(""); void refreshList().catch(function (listError) { setError(String(listError && listError.message || listError)); }); } }, listLoading ? "正在读取…" : "查看存档列表"),
             h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || jobActive || !selected, onClick: function () { void startRestore(); } }, "用所选存档恢复")),
         h("p", { className: "dsh-tavern-settings-desc" }, "上传和恢复前会先停止酒馆，完成后自动重新启动；期间页面可能暂时断开。恢复前会自动在电脑上备份当前数据。"),
         job ? h("div", { role: "status", style: { margin: "10px 0", padding: "8px 10px", border: "1px solid var(--dsh-border, #8884)", borderRadius: 8 } },
@@ -431,8 +445,9 @@ function CloudArchiveSection() {
         notice ? h("p", { className: "dsh-tavern-settings-desc", role: "status", style: { whiteSpace: "pre-wrap" } }, notice) : null,
         h("div", { style: { marginTop: 12 } },
             h("h3", { style: { marginBottom: 6 } }, "存档列表"),
+            listLoading ? h("p", { className: "dsh-tavern-settings-desc", role: "status" }, "正在读取云端存档…") : null,
             listData === null
-                ? h("p", { className: "dsh-tavern-settings-desc" }, "点「查看存档列表」读取云端存档。")
+                ? (listLoading ? null : h("p", { className: "dsh-tavern-settings-desc" }, "点「查看存档列表」读取云端存档。"))
                 : clouds.length ? h("div", null, clouds.map(renderCloudRow)) : h("p", { className: "dsh-tavern-settings-desc" }, "还没有云端存档。"),
             locals.length ? h(React.Fragment, null,
                 h("h3", { style: { marginTop: 12, marginBottom: 6 } }, "本机备份"),
