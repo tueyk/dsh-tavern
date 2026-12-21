@@ -44,8 +44,8 @@ import { registerTurnLifecycleHooks } from './hooks/turn-lifecycle.js'
 import { createForegroundWorldbookLimit } from './domain/foreground-worldbook-limit.js'
 import { registerAndroidNativeEventBridge } from './android-native-events.js'
 import { isSurfaceEditTurn } from './domain/session-events.js'
-import { createNarrativeDamper } from './domain/narrative-damper.js'
-import { createDamperSettings } from './domain/damper-settings.js'
+import { createNarrativeDamper, normalizeDamperGameOverride } from './domain/narrative-damper.js'
+import { createDamperSettings, DAMPER_GAME_DATA_OWNER } from './domain/damper-settings.js'
 import { createPlayerActions } from './domain/player-actions.js'
 import { registerGameplayTools } from './tools/gameplay.js'
 import { cardGoverns, cardOffer, cardVariableRules, cardWriteGate, modTools } from './mod-tools.js'
@@ -502,7 +502,10 @@ export async function apply(ctx, config) {
   })
   const readNativeEvents = id => readHostSessionEvents(sessionHost, id)
   let compaction = null
-  const sessionSignals = createSessionSignalTransport()
+  let conversationDeletion
+  const sessionSignals = createSessionSignalTransport({
+    isDeleted: sessionId => conversationDeletion?.isSessionDeleted(sessionId) === true
+  })
   let serverScripts = null, tavernHttpHandle = null
   // Sessions whose page last reported being visible, in front, on a desktop.
   const pagesInFront = new Map()
@@ -792,6 +795,8 @@ export async function apply(ctx, config) {
   const { modelSlots, registerCore, scoringCatalog, slotDeclarations, resolveSlot, checkSlotSelection } = createModelSlotRuntime({
     readTavernSettings, backgroundConfigForSession, llm, modelSelection: (...args) => modelSelection(...args),
     pluginInGame: (owner, sessionId) => pluginApi.pluginInGame(owner, sessionId),
+    // 阻尼器开关按对局记忆（服务在下方稍后建好，这里用到时才取）。
+    damperEnabledFor: async sessionId => narrativeDamper.enabled(sessionId),
     warn: error => console.warn('dsh-tavern: 模型槽读取失败', error?.message)
   })
   ctx.effect(registerCore)
@@ -1063,13 +1068,17 @@ export async function apply(ctx, config) {
       removeChat: async function (chatId) { await chatPersistence.remove(chatId) }
     }
   })
-  const conversationDeletion = createConversationDeletionWorkflow({
+  conversationDeletion = createConversationDeletionWorkflow({
     store: profileData, deletedChatIds, removeCore: conversationRegistry.remove, gameFootprint,
     chats: { read: readChat, readSlice: chatPersistence.readSlice, readIndex, inspect: storyTimeline.inspect },
     sessions: {
       agents: agentRegistry, cancelSettlement,
       open: sessionId => ctx.get('sessionPersistence').open(sessionId, 'read'),
-      notifyRemoved: sessionId => pluginApi.gameRemoved(sessionId),
+      notifyRemoved(sessionId) {
+        sessionSignals.forgetSession(sessionId)
+        pagesInFront.delete(sessionId)
+        pluginApi.gameRemoved(sessionId)
+      },
       async release(sessionId) {
         await apiDiagnostics.forget(sessionId)
         await backgroundAgentRunner.releaseFor(sessionId)
@@ -2390,9 +2399,14 @@ export async function apply(ctx, config) {
   const narrativeDamper = createNarrativeDamper({
     getConfig: (slot = 'damperDecision', sessionId) => resolveSlot('dsh.core',slot,sessionId),
     getConnection: async provider => (await readTavernSettings()).decisionConnections[provider],
-    credentials: () => ctx.get('credentials')
+    credentials: () => ctx.get('credentials'),
+    gameOverride: async ({ sessionId, chatId }) => {
+      const id = chatId || (await readSessionMap())[String(sessionId ?? '')]
+      return id ? damperGameOverride(id) : null
+    }
   })
-  damperSettingsService = createDamperSettings({ readTavernSettings, updateTavernSettings, damper: narrativeDamper })
+  const damperGameOverride = async chatId => pluginData.readGame({ chatId, owner: DAMPER_GAME_DATA_OWNER }).then(record => normalizeDamperGameOverride(record?.config), () => ({}))
+  damperSettingsService = createDamperSettings({ readTavernSettings, updateTavernSettings, damper: narrativeDamper, pluginData })
   const storyGraphRuntime = createStoryGraphRuntime({
     cardStoryGraphs,
     callGateModel: ({ sessionId, system, user, signal }) => callModel({
@@ -2846,9 +2860,8 @@ export async function apply(ctx, config) {
       return false
     }
   })
-  ctx.effect(() => foregroundSessionReaper.install())
+  ctx.effect(() => foregroundSessionReaper.install(ctx))
   ctx.on('session/event', session => { if (session?.id) foregroundSessionReaper.touch(session.id) })
-  ctx.on('agent/disposed', agent => { if (agent?.id) foregroundSessionReaper.forget(agent.id) })
 
   const foregroundSessionRotation = createForegroundSessionRotation({
     holdHostSessionTurns,
@@ -3286,6 +3299,7 @@ export async function apply(ctx, config) {
     onTick: cardUpdates.notice,
     load: async function (sessionId) { return await candidateTasks.sync(sessionId, { kind: 'candidate' }) },
     publishSignal: function (sessionId, signal) { sessionSignals.publish(sessionId, signal) },
+    onUnwatch: sessionId => sessionSignals.releaseSnapshot(sessionId, 'tavern-state'),
     fallbackIntervalMs: 5000,
     onError(error) { console.warn('dsh-tavern: 协调文件读取失败，将继续重试:', str(error && error.message || error)) }
   })

@@ -1732,6 +1732,7 @@ public final class TavernService extends Service {
             return;
         }
         ensurePayload(false);
+        PerfBenchmark.prepareProfile(this, root);
         syncAgyProfileBundle();
         File dsh = new File(root, "home/.dsh-tavern");
         File credentials = new File(dsh, ".credentials.yaml");
