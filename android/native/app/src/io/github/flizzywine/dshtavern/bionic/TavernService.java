@@ -1608,6 +1608,7 @@ public final class TavernService extends Service {
         // 整体分发：更新由启动页负责，酒馆里的更新器只做检查。
         env.put("DSH_TAVERN_UPDATE_CHANNEL", "apk");
         env.put("DSH_TAVERN_ANDROID_EVENTS", "1");
+        env.put("DSH_TAVERN_SYNC_LOG_DIR", new File(getFilesDir(), "sync/logs").getPath());
         ThermalMonitor.DeviceSpec spec = ThermalMonitor.probeDevice(this);
         int uvThreads = ThermalMonitor.chooseUvThreadpoolSize(
                 spec.tier,

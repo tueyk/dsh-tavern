@@ -216,6 +216,20 @@ async function stopHelper(child) {
   await Promise.race([once(child, 'exit'), delay(4000)])
 }
 
+async function waitForJobHistory(file, count) {
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline) {
+    try {
+      const rows = (await readFile(file, 'utf8')).split(/\r?\n/).filter(Boolean).map(line => JSON.parse(line))
+      if (rows.length >= count) return rows
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    await delay(50)
+  }
+  throw new Error('任务历史未写入')
+}
+
 test('CLI helper uploads and restores through the engine, updates local state, and keeps the access token out of the job', async () => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'dsht-cloud-helper-'))
   const fake = await startFakeCloud()
@@ -237,6 +251,8 @@ test('CLI helper uploads and restores through the engine, updates local state, a
     await mkdir(stateDir, { recursive: true })
     await writeFile(path.join(stateDir, 'config.json'), JSON.stringify({ version: 1, serverUrl: fake.url }))
     await writeFile(path.join(stateDir, 'secret.json'), JSON.stringify({ version: 1, token: TOKEN }))
+    await mkdir(path.join(stateDir, 'logs'), { recursive: true })
+    await writeFile(path.join(stateDir, 'logs', 'cloud-archive.log'), 'OLD-LOG\n' + 'x'.repeat(520 * 1024))
     await writeFile(path.join(stateDir, 'state.json'), JSON.stringify({
       version: 1,
       baseline: { kind: 'cloud', id: 'previous-snapshot', summary: { files: 1000, bytes: 1000000, chats: 10 } },
@@ -267,6 +283,19 @@ test('CLI helper uploads and restores through the engine, updates local state, a
     const stateAfterUpload = JSON.parse(await readFile(path.join(stateDir, 'state.json'), 'utf8'))
     assert.equal(stateAfterUpload.baseline.kind, 'cloud')
     assert.equal(stateAfterUpload.baseline.id, uploadJob.result.snapshot.id)
+    const historyAfterUpload = await waitForJobHistory(path.join(stateDir, 'logs', 'jobs.jsonl'), 1)
+    assert.equal(historyAfterUpload[0].jobId, uploadId)
+    assert.equal(historyAfterUpload[0].op, 'upload')
+    assert.equal(historyAfterUpload[0].status, 'succeeded')
+    assert.equal(historyAfterUpload[0].resultStatus, 'uploaded')
+    assert.equal(historyAfterUpload[0].error, null)
+    assert.equal(JSON.stringify(historyAfterUpload).includes(TOKEN), false)
+    assert.equal(JSON.stringify(historyAfterUpload).includes(fake.url), false)
+    const rotated = await readFile(path.join(stateDir, 'logs', 'cloud-archive.log.1'), 'utf8')
+    assert.match(rotated, /^OLD-LOG\n/)
+    const currentLog = await readFile(path.join(stateDir, 'logs', 'cloud-archive.log'), 'utf8')
+    assert.equal(currentLog.includes('xxxxxxxxxx'), false)
+    assert.match(currentLog, /开始任务/)
     await stopHelper(child)
     child = null
     await delay(300)
@@ -297,6 +326,12 @@ test('CLI helper uploads and restores through the engine, updates local state, a
     const localSnaps = await readdir(path.join(stateDir, 'local-snapshots'))
     assert.ok(localSnaps.includes(stateAfterRestore.visibleLocalBackupId))
     assert.equal(localSnaps.some(name => name.startsWith('.tmp-')), false)
+    const historyAfterRestore = await waitForJobHistory(path.join(stateDir, 'logs', 'jobs.jsonl'), 2)
+    assert.equal(historyAfterRestore[1].jobId, restoreId)
+    assert.equal(historyAfterRestore[1].op, 'restore')
+    assert.equal(historyAfterRestore[1].status, 'succeeded')
+    assert.equal(historyAfterRestore[1].resultStatus, 'restored')
+    assert.equal(JSON.stringify(historyAfterRestore).includes(TOKEN), false)
     await stopHelper(child)
     child = null
   } finally {

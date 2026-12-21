@@ -76,6 +76,8 @@ final class SyncRunner {
     private final File dshHome;
     private final File appRoot;
     private final File homeDir;
+    private String currentTaskId = "";
+    private long currentTaskStartedAt = 0;
 
     private volatile Process engineProcess;
     private Writer engineStdin;
@@ -194,6 +196,8 @@ final class SyncRunner {
     // ------------------------------------------------------------ task lifecycle (called via TavernService)
 
     void beginPreflight(String op) {
+        currentTaskId = UUID.randomUUID().toString();
+        currentTaskStartedAt = System.currentTimeMillis();
         synchronized (VIEW_LOCK) {
             running = true;
             state = "preparing";
@@ -307,7 +311,7 @@ final class SyncRunner {
         JSONObject stateSnapshot = readStateStrict(app);
         JSONObject stateObj = stateSnapshot != null ? stateSnapshot : readState(app);
         JSONObject published = null;
-        String taskId = UUID.randomUUID().toString();
+        String taskId = currentTaskId == null || currentTaskId.isEmpty() ? UUID.randomUUID().toString() : currentTaskId;
         File workDir = null;
         File rollbackDir = null;
         boolean stateUpdated = false;
@@ -468,6 +472,7 @@ final class SyncRunner {
     }
 
     private void finishTask(JSONObject result) {
+        recordJobHistory(result, progress);
         synchronized (VIEW_LOCK) {
             running = false;
             state = "idle";
@@ -478,6 +483,58 @@ final class SyncRunner {
             cancelRequested = false;
             lastResult = result;
             revision++;
+        }
+    }
+
+    /** Keep one bounded, secret-free record per upload/restore task for the exported diagnostics. */
+    private void recordJobHistory(JSONObject result, JSONObject lastProgress) {
+        String op = result == null ? "" : result.optString("op", "");
+        if (!("upload".equals(op) || "restore".equals(op))) return;
+        try {
+            JSONObject row = new JSONObject();
+            row.put("version", 1);
+            row.put("jobId", currentTaskId == null ? "" : currentTaskId);
+            row.put("op", op);
+            row.put("startedAt", currentTaskStartedAt);
+            row.put("finishedAt", System.currentTimeMillis());
+            row.put("ok", result != null && result.optBoolean("ok", false));
+            JSONObject data = result == null ? null : result.optJSONObject("data");
+            if (data != null) {
+                if (data.has("status")) row.put("status", data.optString("status", ""));
+                JSONArray warnings = data.optJSONArray("warnings");
+                if (warnings != null && warnings.length() > 0) {
+                    JSONArray slim = new JSONArray();
+                    for (int i = 0; i < Math.min(warnings.length(), 20); i++) {
+                        slim.put(safeShort(warnings.optString(i, "")));
+                    }
+                    row.put("warnings", slim);
+                }
+            }
+            JSONObject err = result == null ? null : result.optJSONObject("error");
+            if (err != null) {
+                JSONObject slim = new JSONObject();
+                slim.put("code", err.optString("code", ""));
+                slim.put("message", safeShort(err.optString("message", "")));
+                row.put("error", slim);
+            }
+            if (lastProgress != null) row.put("progress", copyJson(lastProgress));
+            File jobs = new File(logsDir, "jobs.jsonl");
+            appendPrivate(jobs, row.toString() + "\n");
+            trimJobHistory(jobs, 30);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void trimJobHistory(File jobs, int limit) {
+        try {
+            List<String> lines = Files.readAllLines(jobs.toPath(), StandardCharsets.UTF_8);
+            if (lines.size() <= limit) return;
+            StringBuilder sb = new StringBuilder();
+            for (String line : lines.subList(lines.size() - limit, lines.size())) {
+                sb.append(line).append('\n');
+            }
+            writePrivateFile(jobs, sb.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (Throwable ignored) {
         }
     }
 
