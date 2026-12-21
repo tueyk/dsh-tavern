@@ -52,6 +52,30 @@ class LineChannel {
   }
 }
 
+// Android's process pipes can be closed underneath a blocked Java read when a child exits.
+// Let the caller acknowledge the result by closing stdin before this process exits.
+export async function waitForStdinClose(input = process.stdin, timeoutMs = 3000) {
+  if (input.readableEnded || input.destroyed) return
+  await new Promise(resolve => {
+    let settled = false
+    let timer = null
+    const done = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      input.off('end', done)
+      input.off('close', done)
+      input.off('error', done)
+      resolve()
+    }
+    timer = setTimeout(done, timeoutMs)
+    input.once('end', done)
+    input.once('close', done)
+    input.once('error', done)
+    input.resume?.()
+  })
+}
+
 function vaultKeyFromInput(input) {
   let raw
   try { raw = fromB64url(input.vaultKey) } catch { fail('VAULT_KEY_INVALID', '主密钥格式无效') }
@@ -316,5 +340,6 @@ export async function runEngineCli({ input, output, error = process.stderr } = {
     if (api) api.close()
     channel.close()
   }
+  if (process.env.DSHT_SYNC_WAIT_STDIN_EOF === '1') await waitForStdinClose()
   return result.ok ? 0 : 1
 }

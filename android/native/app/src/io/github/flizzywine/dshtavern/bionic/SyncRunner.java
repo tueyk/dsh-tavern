@@ -348,47 +348,62 @@ final class SyncRunner {
                 java.io.BufferedReader reader = new java.io.BufferedReader(
                         new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
                 String line;
-                while ((line = reader.readLine()) != null) {
-                    stdoutBytes += line.length() + 1;
-                    if (stdoutBytes > MAX_ENGINE_STDOUT_BYTES) {
-                        p.destroyForcibly();
-                        break;
+                try {
+                    while ((line = reader.readLine()) != null) {
+                        stdoutBytes += line.length() + 1;
+                        if (stdoutBytes > MAX_ENGINE_STDOUT_BYTES) {
+                            p.destroyForcibly();
+                            break;
+                        }
+                        JSONObject msg;
+                        try {
+                            msg = new JSONObject(line);
+                        } catch (Exception notJson) {
+                            continue;
+                        }
+                        String type = msg.optString("type", "");
+                        if ("secret".equals(type)) {
+                            if ("vaultKey".equals(msg.optString("name", ""))) {
+                                capturedVaultKey = msg.optString("value", "");
+                            }
+                            continue;
+                        }
+                        if ("event".equals(type)) {
+                            String ev = msg.optString("event", "");
+                            if ("confirm".equals(ev)) {
+                                synchronized (VIEW_LOCK) {
+                                    pendingConfirm = copyJson(msg);
+                                    state = "waiting.confirm";
+                                    revision++;
+                                }
+                            } else if ("progress".equals(ev)) {
+                                if ("apply".equals(msg.optString("phase", "")) && msg.optInt("done", 0) == 0) {
+                                    applyPhase = true;
+                                }
+                                synchronized (VIEW_LOCK) {
+                                    progress = copyJson(msg);
+                                    state = "running";
+                                    if (applyPhase) cancelAllowed = false;
+                                    revision++;
+                                }
+                            }
+                            continue;
+                        }
+                        if ("result".equals(type)) {
+                            rawResult = msg;
+                            break;
+                        }
                     }
-                    JSONObject msg;
+                } catch (IOException readError) {
+                    // Android may close a process pipe from its reaper thread while a result is
+                    // being read. Keep a result already received; otherwise fall back to ENGINE_EXITED.
+                }
+                synchronized (STDIN_LOCK) {
                     try {
-                        msg = new JSONObject(line);
-                    } catch (Exception notJson) {
-                        continue;
+                        if (engineStdin != null) engineStdin.close();
+                    } catch (Throwable ignored) {
                     }
-                    String type = msg.optString("type", "");
-                    if ("secret".equals(type)) {
-                        if ("vaultKey".equals(msg.optString("name", ""))) {
-                            capturedVaultKey = msg.optString("value", "");
-                        }
-                        continue;
-                    }
-                    if ("event".equals(type)) {
-                        String ev = msg.optString("event", "");
-                        if ("confirm".equals(ev)) {
-                            synchronized (VIEW_LOCK) {
-                                pendingConfirm = copyJson(msg);
-                                state = "waiting.confirm";
-                                revision++;
-                            }
-                        } else if ("progress".equals(ev)) {
-                            if ("apply".equals(msg.optString("phase", "")) && msg.optInt("done", 0) == 0) {
-                                applyPhase = true;
-                            }
-                            synchronized (VIEW_LOCK) {
-                                progress = copyJson(msg);
-                                state = "running";
-                                if (applyPhase) cancelAllowed = false;
-                                revision++;
-                            }
-                        }
-                        continue;
-                    }
-                    if ("result".equals(type)) rawResult = msg;
+                    engineStdin = null;
                 }
                 try {
                     if (!p.waitFor(15, TimeUnit.SECONDS)) p.destroyForcibly();
@@ -397,13 +412,6 @@ final class SyncRunner {
                     Thread.currentThread().interrupt();
                 }
                 engineProcess = null;
-                synchronized (STDIN_LOCK) {
-                    try {
-                        engineStdin.close();
-                    } catch (Throwable ignored) {
-                    }
-                    engineStdin = null;
-                }
                 if (rawResult == null) {
                     rawResult = cancelRequested
                             ? errorResult(op, "CANCELLED", "已取消")
@@ -866,6 +874,7 @@ final class SyncRunner {
         env.put("DSH_HOME", dsh.getPath());
         env.put("DSH_TAVERN_CLI_HOME", dsh.getPath());
         env.put("DSH_TAVERN_RUNTIME_HOST", "cli");
+        env.put("DSHT_SYNC_WAIT_STDIN_EOF", "1");
         env.put("NODE_OPTIONS", "--use-bundled-ca");
         if (logFile != null) {
             File parent = logFile.getParentFile();
@@ -938,13 +947,21 @@ final class SyncRunner {
                         new java.io.InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8));
                 JSONObject result = null;
                 String line;
-                while ((line = reader.readLine()) != null) {
-                    try {
-                        JSONObject msg = new JSONObject(line);
-                        if ("result".equals(msg.optString("type", ""))) result = msg;
-                    } catch (Exception ignored) {
+                try {
+                    while ((line = reader.readLine()) != null) {
+                        try {
+                            JSONObject msg = new JSONObject(line);
+                            if ("result".equals(msg.optString("type", ""))) {
+                                result = msg;
+                                break;
+                            }
+                        } catch (Exception ignored) {
+                        }
                     }
+                } catch (IOException ignored) {
+                    // Keep a result already read if Android closes the pipe while the child exits.
                 }
+                try { w.close(); } catch (Throwable ignored) {}
                 if (!p.waitFor(20, TimeUnit.SECONDS)) p.destroyForcibly();
                 if (result == null) {
                     return errorResult(op, "ENGINE_EXITED", "同步引擎未返回结果");
