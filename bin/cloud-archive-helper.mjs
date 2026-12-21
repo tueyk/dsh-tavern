@@ -14,6 +14,7 @@ import {
   cloudArchivePaths, publicCloudArchiveJob, readCloudArchiveState, readJsonFile,
   resolveCliRoots, writeCloudArchiveState, writeJsonFile,
 } from './cloud-archive-state.mjs'
+import { acceptsHtmlNavigation, WAITING_PAGE_HTML } from './cloud-archive-status-page.mjs'
 import { recoverCloudArchiveBeforeStart } from './cloud-archive-recovery.mjs'
 import { isPortOpen, readPidRecord, stopRecordedService } from './service-stop.mjs'
 import { resolveBindHost, resolveServicePort } from './service-address.mjs'
@@ -24,16 +25,76 @@ const engineEntry = path.join(appRoot, 'android', 'native', 'sync-engine', 'bin'
 const paths = cloudArchivePaths()
 const roots = resolveCliRoots({ sourceRoot: appRoot })
 const logFile = paths.logFile
+const jobHistoryFile = path.join(paths.logsDir, 'jobs.jsonl')
+const LOG_ROTATE_BYTES = 512 * 1024
+const JOB_HISTORY_LIMIT = 30
 
 function now() {
   return new Date().toISOString()
 }
 
-async function log(message) {
+let logChain = Promise.resolve()
+function log(message) {
+  const line = `${now()} ${String(message).replace(/\r?\n/g, ' ')}\n`
+  logChain = logChain.then(async () => {
+    try {
+      await fs.mkdir(paths.logsDir, { recursive: true, mode: 0o700 })
+      const stat = await fs.stat(logFile).catch(() => null)
+      if (stat && stat.size >= LOG_ROTATE_BYTES) await fs.rename(logFile, `${logFile}.1`).catch(() => {})
+      await fs.appendFile(logFile, line, { mode: 0o600 })
+    } catch { /* logging must not stop the job */ }
+  })
+  return logChain
+}
+
+function jobHistoryRecord(job) {
+  const result = job.result && typeof job.result === 'object' ? job.result : null
+  return {
+    version: 1,
+    jobId: job.jobId,
+    op: job.op,
+    sourceKind: job.sourceKind || null,
+    sourceId: job.sourceId || null,
+    status: job.status,
+    startedAt: job.startedAt || null,
+    finishedAt: job.finishedAt || null,
+    phase: job.phase || null,
+    error: job.error ? { code: job.error.code || '', message: String(job.error.message || '') } : null,
+    restartError: job.restartError ? String(job.restartError) : null,
+    progress: job.progress || null,
+    resultStatus: result ? result.status || null : null,
+    warnings: Array.isArray(result?.warnings) ? result.warnings.slice(0, 20).map(String) : [],
+  }
+}
+
+async function recordJobHistory(job) {
+  if (!job || !job.jobId) return
   try {
     await fs.mkdir(paths.logsDir, { recursive: true, mode: 0o700 })
-    await fs.appendFile(logFile, `${now()} ${String(message).replace(/\r?\n/g, ' ')}\n`, { mode: 0o600 })
-  } catch { /* logging must not stop the job */ }
+    let lines = []
+    try {
+      lines = (await fs.readFile(jobHistoryFile, 'utf8')).split(/\r?\n/).filter(Boolean)
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error
+    }
+    const record = jobHistoryRecord(job)
+    let replaced = false
+    if (lines.length) {
+      try {
+        if (JSON.parse(lines[lines.length - 1])?.jobId === job.jobId) {
+          lines[lines.length - 1] = JSON.stringify(record)
+          replaced = true
+        }
+      } catch { /* keep the existing line and append */ }
+    }
+    if (!replaced) lines.push(JSON.stringify(record))
+    if (lines.length > JOB_HISTORY_LIMIT) lines = lines.slice(-JOB_HISTORY_LIMIT)
+    const temp = `${jobHistoryFile}.tmp-${process.pid}-${Date.now()}`
+    await fs.writeFile(temp, lines.join('\n') + '\n', { mode: 0o600 })
+    await fs.rename(temp, jobHistoryFile)
+  } catch (error) {
+    void log(`写入任务历史失败：${error?.message || error}`)
+  }
 }
 
 let activeJob = null
@@ -93,6 +154,16 @@ function sendJson(res, status, value) {
     'Content-Length': Buffer.byteLength(body),
   })
   res.end(body)
+}
+
+function sendWaitingPage(res, headOnly = false) {
+  const body = WAITING_PAGE_HTML
+  res.writeHead(200, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Length': Buffer.byteLength(body),
+  })
+  res.end(headOnly ? undefined : body)
 }
 
 let activeServer = null
@@ -155,6 +226,10 @@ async function startStatusServer(bindHost, port) {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://localhost')
     if (req.method !== 'POST') {
+      if (!url.pathname.startsWith('/api/') && acceptsHtmlNavigation(req)) {
+        sendWaitingPage(res, req.method === 'HEAD')
+        return
+      }
       sendJson(res, 503, { ok: false, error: { code: 'TAVERN_RESTARTING', message: '酒馆正在处理云端存档，稍后会自动恢复。' } })
       return
     }
@@ -292,6 +367,7 @@ function runEngine(request) {
         resolve({ type: 'result', ok: false, error: { code: 'ENGINE_EXITED', message: `同步引擎异常结束：${detail}` } })
         return
       }
+      if (result.ok !== true && stderr.trim()) void log(`同步引擎错误输出：${stderr.trim().slice(-4000)}`)
       resolve(result)
     })
     try {
@@ -422,18 +498,20 @@ async function run() {
     try {
       await stopRecordedService({ home: roots.dshHome, host: 'cli', pidFile })
     } catch (error) {
-      await log(`停止酒馆失败：${error?.message || error}`)
-      activeJob = { ...activeJob, status: 'failed', phase: 'failed', cancellable: false, error: { code: 'TAVERN_STOP_FAILED', message: `无法停止酒馆：${error?.message || error}` }, finishedAt: now(), updatedAt: now() }
-      await persistJob(true)
-      return
+        await log(`停止酒馆失败：${error?.message || error}`)
+        activeJob = { ...activeJob, status: 'failed', phase: 'failed', cancellable: false, error: { code: 'TAVERN_STOP_FAILED', message: `无法停止酒馆：${error?.message || error}` }, finishedAt: now(), updatedAt: now() }
+        await persistJob(true)
+        await recordJobHistory(activeJob)
+        return
     }
     const stopDeadline = Date.now() + 12_000
     while (await isPortOpen(port, bindHost)) {
       if (Date.now() >= stopDeadline) {
-        activeJob = { ...activeJob, status: 'failed', phase: 'failed', cancellable: false, error: { code: 'TAVERN_STOP_TIMEOUT', message: '酒馆服务未能及时停止，请稍后重试。' }, finishedAt: now(), updatedAt: now() }
-        await persistJob(true)
-        await log('停止酒馆超时')
-        return
+          activeJob = { ...activeJob, status: 'failed', phase: 'failed', cancellable: false, error: { code: 'TAVERN_STOP_TIMEOUT', message: '酒馆服务未能及时停止，请稍后重试。' }, finishedAt: now(), updatedAt: now() }
+          await persistJob(true)
+          await log('停止酒馆超时')
+          await recordJobHistory(activeJob)
+          return
       }
       await sleep(100)
     }
@@ -489,7 +567,8 @@ async function run() {
     updatedAt: now(),
   }
   await persistJob(true)
-  await log(`任务结束：${finalStatus}`)
+  await log(`任务结束：${finalStatus}${error ? `（${error.code}：${error.message}）` : ''}`)
+  await recordJobHistory(activeJob)
   if (activeServer) {
     await closeStatusServer(activeServer)
     activeServer = null
@@ -518,6 +597,7 @@ async function run() {
       activeServer = await startStatusServer(bindHost, port)
     } catch { activeServer = null }
   }
+  await recordJobHistory(activeJob)
 }
 
 let failureLogged = false
@@ -557,6 +637,7 @@ run().catch(async error => {
       }
     } catch { /* best-effort failure record */ }
   }
+  if (activeJob) await recordJobHistory(activeJob)
   process.exitCode = 1
 }).finally(async () => {
   if (activeJob?.phase === 'restart-failed') {

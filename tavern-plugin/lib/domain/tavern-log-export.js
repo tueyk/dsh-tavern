@@ -6,13 +6,24 @@ function str(value) {
   return value === undefined || value === null ? '' : String(value)
 }
 
+async function defaultSyncDiagnostics() {
+  try {
+    const { collectCloudArchiveDiagnostics } = await import('./cloud-archive-diagnostics.js')
+    return await collectCloudArchiveDiagnostics()
+  } catch {
+    return { entries: [], notes: ['读取云端存档同步日志失败，已跳过同步日志；其余日志不受影响。'] }
+  }
+}
+
 export function createTavernLogExporter({
   chatForSession, sessionStore, agentRegistry, backgroundParentSessionId, getPersistence, getSessionQuery, getAttachments,
   readChatCard, readCardExtensions, worldBooks, tavernRemoteAssets,
   mvuDiagnostics, compatibilityDiagnostics, apiDiagnostics, displayRuntimeStore,
   performanceDiagnostics, requestPerformance, sessionProjection, applicationUpdater, fullTemplateRuntime, readRuntime,
-  runtimeLogs
+  runtimeLogs, collectSyncDiagnostics
 }) {
+  const readSyncDiagnostics = typeof collectSyncDiagnostics === 'function' ? collectSyncDiagnostics : defaultSyncDiagnostics
+
   // Captures from the diagnostics store, falling back to ones old saves kept inline.
   async function displayDiagnosticFrames(chat) {
     const stored = await displayRuntimeStore.recent(chat.id).catch(() => ({}))
@@ -32,6 +43,9 @@ export function createTavernLogExporter({
     entries.push({ path: 'performance/summary.json', content: performanceContent })
     const logLines = runtimeLogs ? runtimeLogs.read() : []
     entries.push({ path: 'logs/runtime.json', content: JSON.stringify(logLines) })
+    const sync = await readSyncDiagnostics()
+    for (const entry of sync.entries) entries.push(entry)
+    notes.push(...sync.notes)
     let updateDiagnostics
     try { updateDiagnostics = applicationUpdater?.diagnostics?.() } catch {}
     if (updateDiagnostics) {
@@ -88,6 +102,7 @@ export function createTavernLogExporter({
       presetDiagnostics = { ...createPresetDiagnostics(chat, cardDiagnostics.extensions || {}),
         error: '远程正则解析失败，ordered 保留解析前配置。' }
     }
+    const sync = await readSyncDiagnostics()
     const exported = await createMvuDiagnosticExport({
       presetDiagnostics, cardDiagnostics,
       performanceDiagnostics: { ...performanceDiagnostics.read(), requests: requestPerformance.read(), replyProjection: sessionProjection.stats() },
@@ -98,6 +113,7 @@ export function createTavernLogExporter({
       compatibilityDiagnostics: compatibilityDiagnostic,
       store: mvuDiagnostics, sessions: sessionStore, persistence: getPersistence(),
       query: getSessionQuery(), attachments: getAttachments(),
+      extraEntries: sync.entries, extraNotes: sync.notes,
       environment: {
         templateRuntime: await fullTemplateRuntime.inspect(sessionId),
         mvu: OFFICIAL_MVU_VERSION, mvuAsset: inspectOfficialMvuAsset(),

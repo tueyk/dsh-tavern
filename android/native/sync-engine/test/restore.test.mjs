@@ -9,6 +9,7 @@ import { createVaultRecord, deriveSubkeys, encryptChunk } from '../lib/crypto.mj
 import { SyncError } from '../lib/errors.mjs'
 import { createPortableManifest } from '../lib/scope.mjs'
 import { zstdDecompress } from '../lib/sessions.mjs'
+import { splitZstdFrames } from './zstd-frames.mjs'
 import {
   MANAGED_ROOTS, applyStagedTree, assertManifestCompatible, collectReusableChunks,
   recoverInterruptedApply, stageRestore,
@@ -144,11 +145,20 @@ test('stageRestore materializes path bindings and sessions, then apply replaces 
   const fx = await makeFixture()
   try {
     const staging = path.join(fx.root, 'staging')
+    const progress = []
     const staged = await stageRestore({
       manifest: fx.sourceManifest.manifest,
       targetRoots: createRootSet(TARGET), targetDshHome: fx.target.dsh, stagingDir: staging,
       keys: fx.keys, vaultId: fx.vaultId, getChunkRecord: async id => fx.records.get(id) ?? null,
+      onProgress: event => progress.push(event),
     })
+    const stagingEvents = progress.filter(event => event.phase === 'staging')
+    assert.ok(stagingEvents.length >= 2)
+    assert.equal(stagingEvents[0].done, 0)
+    assert.ok(stagingEvents[0].total > 0)
+    assert.equal(stagingEvents.at(-1).done, stagingEvents.at(-1).total)
+    assert.ok(stagingEvents.at(-1).bytes > 0)
+    assert.ok(progress.some(event => event.phase === 'staged'))
     assert.ok(staged.files > 0)
     assert.equal((await fs.readFile(path.join(staging, '.credentials.yaml'), 'utf8')).includes('credential-value'), true)
     const cordis = await fs.readFile(path.join(staging, 'profiles/tavern/cordis.patch.yml'), 'utf8')
@@ -162,7 +172,12 @@ test('stageRestore materializes path bindings and sessions, then apply replaces 
     assert.deepEqual(await fs.readFile(path.join(staging, 'profile-data/tavern/data/assets/big.bin')), fx.src.binary)
     assert.equal((await fs.stat(path.join(staging, 'profile-data/tavern/data/assets/empty.bin'))).size, 0)
     const targetSessionDir = path.join(staging, 'profile-data/tavern/sessions', projectKey(TARGET_CWD), 'session-test1')
-    const log = zstdDecompress(await fs.readFile(path.join(targetSessionDir, 'session.v4.jsonl.zstd'))).toString('utf8')
+    const stagedLog = await fs.readFile(path.join(targetSessionDir, 'session.v4.jsonl.zstd'))
+    const stagedFrames = splitZstdFrames(stagedLog)
+    assert.equal(stagedFrames.length, 2, '恢复后的会话日志应为 header 帧加事件帧')
+    const stagedHeader = zstdDecompress(stagedFrames[0]).toString('utf8')
+    assert.equal(stagedHeader.indexOf('\n'), stagedHeader.length - 1, '第一帧必须恰好是一行 header')
+    const log = zstdDecompress(stagedLog).toString('utf8')
     assert.match(log, new RegExp(`"cwd":"${TARGET_CWD.replaceAll('/', '\\/')}"`))
     assert.ok(log.includes('still here'))
     await assert.rejects(fs.access(path.join(staging, 'profile-data/tavern/data/tmp-uploads/junk')))

@@ -79,6 +79,7 @@ export async function performRestore({
     const needed = new Set((manifest.entries || [])
       .filter(entry => entry.type === 'file')
       .flatMap(entry => entry.chunkIds))
+    onProgress({ phase: 'staging', done: 0, total: needed.size, bytes: 0 })
     const reuseDir = path.join(workAbs, 'reuse')
     const reuse = await collectReusableChunks({
       dshHome: targetDshHome, roots: targetRoots, keys, neededIds: needed, reuseDir,

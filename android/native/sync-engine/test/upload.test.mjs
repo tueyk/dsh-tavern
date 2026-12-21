@@ -9,6 +9,7 @@ import { ApiClient } from '../lib/api-client.mjs'
 import { createRootSet } from '../lib/bindings.mjs'
 import { createVaultRecord } from '../lib/crypto.mjs'
 import { ApiError, SyncError } from '../lib/errors.mjs'
+import { buildManifest } from '../lib/manifest.mjs'
 import {
   listCloudSnapshots, uploadSnapshot,
 } from '../lib/sync.mjs'
@@ -298,4 +299,39 @@ test('warnings are based on baseline drop and require confirmation', async () =>
     assert.equal(prompts[0].warnings[0].kind, 'shrink')
     assert.ok(prompts[0].warnings[0].reasons.some(reason => reason.includes('字节')))
   })
+})
+
+test('listCloudSnapshots fetches manifests concurrently in bounded batches and preserves order', async () => {
+  const { record } = createVaultRecord()
+  const metas = Array.from({ length: 7 }, (_, index) => ({
+    id: `snapshot-${String(index + 1).padStart(2, '0')}`,
+    committedAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+  }))
+  const manifests = new Map(metas.map(meta => [meta.id, Buffer.from(JSON.stringify(buildManifest({
+    entries: [],
+    source: 'pc_upload',
+    vaultId: record.vaultId,
+    snapshotId: meta.id,
+    createdAtClient: meta.committedAt,
+  })))]))
+  let active = 0
+  let maxActive = 0
+  const api = {
+    async getMeta() { return { protocolVersion: 1, maxSnapshots: 10 } },
+    async listSnapshots() { return metas },
+    async getSnapshotManifest(id) {
+      active += 1
+      maxActive = Math.max(maxActive, active)
+      try {
+        await new Promise(resolve => setTimeout(resolve, 20 + (metas.length - Number(id.slice(-2))) * 5))
+        return manifests.get(id)
+      } finally {
+        active -= 1
+      }
+    },
+  }
+  const listed = await listCloudSnapshots({ api, vaultRecord: record, vaultKey: Buffer.alloc(32) })
+  assert.deepEqual(listed.snapshots.map(item => item.meta.id), metas.map(meta => meta.id))
+  assert.ok(maxActive > 1, `expected overlapping manifest downloads, saw max ${maxActive}`)
+  assert.ok(maxActive <= 4, `expected at most 4 concurrent downloads, saw ${maxActive}`)
 })

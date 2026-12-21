@@ -81,16 +81,25 @@ export function createResourceHandlers(deps) {
   return {
     async getResourceWorkspace(args) {
       const workspaceId = args?.workspaceId
+      const resourcesRoot = { path: dataRoot + '/resources' }
       if (typeof workspaceId === 'string' && workspaceId) {
         const registry = ctx.get('workspaceRegistry')
         const workspace = registry?.get(workspaceId)
-        if (!workspace) return { workspaceId }
+        if (!workspace) return resourcesRoot
         // A directory junction can leave the stored path behind after relocation.
         // Use the host's canonical lookup before session.create can publish an unattached session.
-        const resolved = await registry.resolveByPath(workspace.path)
+        // A workspace copied from another platform can also keep an unqualified path
+        // (for example an Android path on Windows); fall back to Tavern's resources root
+        // instead of failing every new game with that record still in the list.
+        let resolved
+        try {
+          resolved = await registry.resolveByPath(workspace.path)
+        } catch {
+          return resourcesRoot
+        }
         return resolved ? { workspaceId: resolved.id } : { path: workspace.path }
       }
-      return { path: dataRoot + '/resources' }
+      return resourcesRoot
     },
     async listResources(args) {
       return await listTavernResources()

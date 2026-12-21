@@ -234,6 +234,27 @@ export async function stageRestore({
 
   const readChunk = makeChunkReader({ keys, vaultId, getChunkRecord, reuseDir })
   const entries = validateManifestShape(manifest)
+  const neededChunks = new Set()
+  for (const entry of entries) {
+    if (entry.type === 'file') for (const id of entry.chunkIds) neededChunks.add(id)
+  }
+  const totalChunks = neededChunks.size
+  const countedChunks = new Set()
+  let doneChunks = 0
+  let doneBytes = 0
+  const countedReadChunk = async function (chunkId) {
+    const data = await readChunk(chunkId)
+    if (!countedChunks.has(chunkId)) {
+      countedChunks.add(chunkId)
+      doneChunks += 1
+      doneBytes += data.length
+      if (totalChunks > 0) {
+        onProgress({ phase: 'staging', done: doneChunks, total: totalChunks, bytes: doneBytes })
+      }
+    }
+    return data
+  }
+  if (totalChunks > 0) onProgress({ phase: 'staging', done: 0, total: totalChunks, bytes: 0 })
   const ordinaryFiles = []
   const sessionGroups = new Map()
   for (const entry of entries) {
@@ -256,10 +277,10 @@ export async function stageRestore({
     const kind = transformKindFor(entry.path)
     const destination = stagePath(stagingAbs, entry.path)
     if (kind === 'raw') {
-      await writeRawFile(entry, destination, readChunk)
+      await writeRawFile(entry, destination, countedReadChunk)
     } else {
       await fs.mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
-      const raw = await assembleBuffer(entry, readChunk)
+      const raw = await assembleBuffer(entry, countedReadChunk)
       let decoded
       if (kind === 'workspace') {
         let parsed
@@ -284,7 +305,7 @@ export async function stageRestore({
     let placement = null
     for (const item of logs) {
       const zstd = isZstdName(path.posix.basename(item.sub))
-      const raw = await assembleBuffer(item.entry, readChunk)
+      const raw = await assembleBuffer(item.entry, countedReadChunk)
       let decoded
       try {
         decoded = rewriteSessionLog(raw, { zstd, mode: 'decode', rootSet: targetRoots })
@@ -316,7 +337,7 @@ export async function stageRestore({
     for (const item of group) {
       if (logs.includes(item)) continue
       const destination = resolveUnder(destinationBase, item.sub)
-      await writeRawFile(item.entry, destination, readChunk)
+      await writeRawFile(item.entry, destination, countedReadChunk)
       stagedFiles++
     }
   }

@@ -5936,7 +5936,7 @@
   "playControls.c168c9f3": "Dismiss this prompt",
   "playControls.c1837186": "Revert to turn {p0}",
   "playControls.c54cacc5": "Having issues? Use the Debug Agent",
-  "playControls.c55b250b": "Download the session, MVU, images, and changelog; contains private story, check privacy before sharing",
+  "playControls.c55b250b": "Download the session, MVU, images, update, and cloud archive sync logs; contains private story and local paths, check privacy before sharing",
   "playControls.ce456c34": "Regenerating text…",
   "playControls.ce96a0d2": "Migrating…",
   "playControls.d1b8a450": "Revert to this turn",

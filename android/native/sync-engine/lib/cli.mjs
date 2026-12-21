@@ -328,10 +328,13 @@ export async function runEngineCli({ input, output, error = process.stderr } = {
     const data = await dispatch(request)
     result = { type: 'result', ok: true, data }
   } catch (caught) {
-    const errorInfo = caught instanceof SyncError
-      ? { code: caught.code, message: caught.message, ...(caught.details !== undefined ? { details: caught.details } : {}) }
-      : { code: 'INTERNAL_ERROR', message: '同步引擎内部错误' }
-    if (!(caught instanceof SyncError)) {
+    let errorInfo
+    if (caught instanceof SyncError) {
+      errorInfo = { code: caught.code, message: caught.message, ...(caught.details !== undefined ? { details: caught.details } : {}) }
+      try { error.write(`[dsht-sync] ${caught.code}: ${caught.message}\n`) } catch { /* ignore */ }
+    } else {
+      const detail = String(caught?.message || caught || '').slice(0, 300)
+      errorInfo = { code: 'INTERNAL_ERROR', message: detail ? `同步引擎内部错误：${detail}` : '同步引擎内部错误' }
       try { error.write(`[dsht-sync] unexpected error: ${caught?.stack || caught}\n`) } catch { /* ignore */ }
     }
     result = { type: 'result', ok: false, error: errorInfo }

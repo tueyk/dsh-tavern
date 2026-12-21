@@ -256,7 +256,7 @@ export function diagnosticZip(entries) {
   return Buffer.concat([...local, directory, end])
 }
 
-export async function createMvuDiagnosticExport({ presetDiagnostics, cardDiagnostics, performanceDiagnostics, updateDiagnostics, sessionId, backgroundSessionIds = [], store, sessions, persistence, query, attachments, compatibilityDiagnostics, apiDiagnostics, displayDiagnostics, environment = {} }) {
+export async function createMvuDiagnosticExport({ presetDiagnostics, cardDiagnostics, performanceDiagnostics, updateDiagnostics, sessionId, backgroundSessionIds = [], store, sessions, persistence, query, attachments, compatibilityDiagnostics, apiDiagnostics, displayDiagnostics, environment = {}, extraEntries = [], extraNotes = [] }) {
   const notes = ['包含对话文本、附件与变量信息，分享前请检查隐私。凭据已尽力脱敏。MVU 记录有容量限制，旧故障不会被追溯补录。']
   notes.push('mvu/diagnostics.json 中 stage=regeneration-target 是正文重新生成的目标定位证据：记录失败分支、消息结构、轮次和会话绑定摘要，不记录正文或指导意见；只对更新后再次操作生效。')
   notes.push('stage=script-runtime 的 moduleFailure 记录模块加载失败原因、最多 8 个脚本引用及同期浏览器可见的失败资源和 HTTP 状态；引用和同期资源不等于完整失败依赖链。跨域资源可能不提供状态；unknown 不代表断网。URL 不含凭据和查询参数，不记录脚本或响应体。仅更新后再次失败才会记录。')
@@ -285,7 +285,8 @@ export async function createMvuDiagnosticExport({ presetDiagnostics, cardDiagnos
   if (presetBytes) notes.push('preset/context.json 包含本局保存的预设快照、预设正则及导出时正文渲染管线顺序。并非当前预设库文件；不追溯导出前已切换的预设。正则按各楼层条件筛选，ordered 不代表每条都命中。凭据已尽力脱敏，超过 8 MiB 时记录省略原因。')
   const cardBytes = Buffer.byteLength(cardContent)
   if (cardBytes) notes.push('card/context.json 包含导出时的人物卡、脚本与正则配置、绑定世界书，可能包含作者内容与个人修改；不保证与故障发生时完全一致。凭据及 URL 查询参数已尽力脱敏，复现外部资源问题时可能仍需原始资源。超过 8 MiB 时仅记录省略原因。')
-  const logLimit = MAX_EXPORT_BYTES - MAX_STORE_BYTES - 65536 - compatibilityBytes - apiBytes - displayBytes - cardBytes - presetBytes - Buffer.byteLength(performanceContent)
+  const extraBytes = extraEntries.reduce((sum, entry) => sum + Buffer.byteLength(String(entry.content ?? '')), 0)
+  const logLimit = MAX_EXPORT_BYTES - MAX_STORE_BYTES - 65536 - compatibilityBytes - apiBytes - displayBytes - cardBytes - presetBytes - Buffer.byteLength(performanceContent) - extraBytes
   if (compatibilityBytes) notes.push('compatibility/missing-capabilities.json 区分接口探测（lookup）、空操作（noop）和拒绝执行（rejected）。次数按脚本运行实例累计；不表示能力已实现。只记录参数类型，不记录参数值；脚本归属为运行时当前脚本，脱离事件的异步回调可能不精确。记录限量且异步写入，突然关闭页面可能漏记。')
   try {
     const lineage = await query?.traceSession(sessionId)
@@ -346,6 +347,8 @@ export async function createMvuDiagnosticExport({ presetDiagnostics, cardDiagnos
     entries.push({ path: 'display/diagnostics.json', content: displayContent })
     notes.push('display/diagnostics.json 包含最近界面采集的控制台、异常和网络摘要，不含 DOM。仅对更新后重新操作生效；采集为异步，请操作后等待数秒再导出。')
   }
+  for (const note of extraNotes) notes.push(note)
+  for (const entry of extraEntries) entries.push(entry)
   entries.push({ path: 'README.txt', content: notes.join('\n') })
   return { filename: 'dsh-tavern-diagnostics-' + String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_') + '.zip', buffer: diagnosticZip(entries) }
 }

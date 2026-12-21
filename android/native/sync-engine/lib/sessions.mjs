@@ -46,8 +46,15 @@ function decodeBuffer(buffer, zstd) {
   return zstd ? zstdDecompress(raw) : raw
 }
 
-function encodeBuffer(buffer, zstd) {
-  return zstd ? zstdCompress(buffer) : Buffer.from(buffer)
+/**
+ * DSH reads the header from the first Zstandard frame alone and requires it to be exactly
+ * one newline-terminated JSONL record; event records live in later frames. Keep those frame
+ * boundaries when re-encoding, otherwise the host treats the session log as corrupt.
+ */
+function encodeZstdSessionLog(headerLine, body) {
+  const frames = [zstdCompress(Buffer.from(headerLine, 'utf8'))]
+  if (body.length > 0) frames.push(zstdCompress(Buffer.from(body, 'utf8')))
+  return Buffer.concat(frames)
 }
 
 function splitFirstLine(text) {
@@ -77,6 +84,7 @@ export function readSessionLogHeader(buffer, zstd = false) {
 /**
  * mode='encode' replaces source roots with tokens; mode='decode' materializes target roots.
  * Only the first (header) line is parsed and re-serialized; every other line is byte-preserved after UTF-8 decode.
+ * Zstandard output always uses a standalone header frame followed by an event frame (when events exist).
  */
 export function rewriteSessionLog(buffer, { zstd = false, mode, rootSet }) {
   const text = decodeBuffer(buffer, zstd).toString('utf8')
@@ -88,8 +96,11 @@ export function rewriteSessionLog(buffer, { zstd = false, mode, rootSet }) {
       : materializeFsPath(header.cwd, rootSet)
     if (header.cwd === '') header.cwd = undefined
   }
-  const rewritten = Buffer.from(JSON.stringify(header) + rest, 'utf8')
-  return encodeBuffer(rewritten, zstd)
+  const headerLine = JSON.stringify(header) + '\n'
+  let body = rest.startsWith('\n') ? rest.slice(1) : rest
+  if (body.length > 0 && !body.endsWith('\n')) body += '\n'
+  if (!zstd) return Buffer.from(headerLine + body, 'utf8')
+  return encodeZstdSessionLog(headerLine, body)
 }
 
 export function validateSessionLogBuffer(buffer, { zstd = false } = {}) {

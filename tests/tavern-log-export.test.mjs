@@ -28,6 +28,7 @@ function minimalDeps(overrides = {}) {
     fullTemplateRuntime: { inspect: async () => ({}) },
     readRuntime: () => ({ note: 'test-runtime' }),
     runtimeLogs: { read: () => [{ at: 1700000000000, level: 'warn', message: 'dsh-tavern: 测试警告' }] },
+    collectSyncDiagnostics: async () => ({ entries: [], notes: [] }),
     ...overrides
   }
 }
@@ -79,4 +80,36 @@ test('仍绑定到真实 Session 时，不受无会话分支影响：照常走�
   assert.match(result.filename, /dsh-tavern-diagnostics-sess-1\.zip/)
   const entries = readZipEntries(result.buffer)
   assert.ok(entries.get('mvu/diagnostics.json'))
+})
+
+test('无会话导出包附带云端存档同步日志与说明', async () => {
+  const sync = {
+    entries: [{ path: 'sync/pc/cloud-archive.log', content: 'sync-log-marker\n' }, { path: 'sync/README.txt', content: 'sync readme\n' }],
+    notes: ['sync/ 目录包含当前设备的云端存档同步任务记录与日志（不含令牌、服务器地址与存档内容）。'],
+  }
+  const exportTavernLogs = createTavernLogExporter(minimalDeps({ collectSyncDiagnostics: async () => sync }))
+  const result = await exportTavernLogs('', { format: 'buffer' })
+  const entries = readZipEntries(result.buffer)
+  assert.equal(entries.get('sync/pc/cloud-archive.log').toString('utf8'), 'sync-log-marker\n')
+  assert.equal(entries.get('sync/README.txt').toString('utf8'), 'sync readme\n')
+  assert.match(entries.get('README.txt').toString('utf8'), /云端存档同步任务记录与日志/)
+})
+
+test('会话导出包也附带云端存档同步日志', async () => {
+  const chat = { id: 'chat-1', cardPath: 'cards/demo.json', messages: [] }
+  const exportTavernLogs = createTavernLogExporter(minimalDeps({
+    chatForSession: async id => (id === 'sess-1' ? chat : undefined),
+    worldBooks: { bound: async () => null },
+    readChatCard: async () => ({ name: '示范卡' }),
+    readCardExtensions: async () => ({}),
+    tavernRemoteAssets: { pinExtensions: async extensions => extensions },
+    collectSyncDiagnostics: async () => ({
+      entries: [{ path: 'sync/android/jobs.jsonl', content: '{"jobId":"job-a"}\n' }],
+      notes: ['sync/ 目录包含当前设备的云端存档同步任务记录与日志。'],
+    }),
+  }))
+  const result = await exportTavernLogs('sess-1', { format: 'buffer' })
+  const entries = readZipEntries(result.buffer)
+  assert.equal(entries.get('sync/android/jobs.jsonl').toString('utf8'), '{"jobId":"job-a"}\n')
+  assert.match(entries.get('README.txt').toString('utf8'), /云端存档同步任务记录与日志/)
 })
