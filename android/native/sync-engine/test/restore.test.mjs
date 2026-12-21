@@ -145,11 +145,20 @@ test('stageRestore materializes path bindings and sessions, then apply replaces 
   const fx = await makeFixture()
   try {
     const staging = path.join(fx.root, 'staging')
+    const progress = []
     const staged = await stageRestore({
       manifest: fx.sourceManifest.manifest,
       targetRoots: createRootSet(TARGET), targetDshHome: fx.target.dsh, stagingDir: staging,
       keys: fx.keys, vaultId: fx.vaultId, getChunkRecord: async id => fx.records.get(id) ?? null,
+      onProgress: event => progress.push(event),
     })
+    const stagingEvents = progress.filter(event => event.phase === 'staging')
+    assert.ok(stagingEvents.length >= 2)
+    assert.equal(stagingEvents[0].done, 0)
+    assert.ok(stagingEvents[0].total > 0)
+    assert.equal(stagingEvents.at(-1).done, stagingEvents.at(-1).total)
+    assert.ok(stagingEvents.at(-1).bytes > 0)
+    assert.ok(progress.some(event => event.phase === 'staged'))
     assert.ok(staged.files > 0)
     assert.equal((await fs.readFile(path.join(staging, '.credentials.yaml'), 'utf8')).includes('credential-value'), true)
     const cordis = await fs.readFile(path.join(staging, 'profiles/tavern/cordis.patch.yml'), 'utf8')

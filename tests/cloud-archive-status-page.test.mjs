@@ -75,6 +75,8 @@ test('waiting progress mirrors the Android phases and percentages', () => {
     { label: '备份当前数据', detail: '0 / 1', percent: 0, indeterminate: false })
   assert.deepEqual(waitingProgress({ op: 'restore', phase: 'encrypt', progress: { phase: 'encrypt', done: 7, total: null } }),
     { label: '备份当前数据', detail: '', percent: 0, indeterminate: true })
+  assert.deepEqual(waitingProgress({ op: 'restore', phase: 'staging', progress: { phase: 'staging', done: 12, total: 20, bytes: 2048 } }),
+    { label: '下载并准备恢复数据', detail: '12 / 20 块 · 2.0 KB', percent: 60, indeterminate: false })
   assert.deepEqual(waitingProgress({ op: 'restore', phase: 'staged', progress: { phase: 'staged', files: 12 } }),
     { label: '准备恢复数据', detail: '已处理 12 个文件', percent: 0, indeterminate: true })
   const apply = waitingProgress({ op: 'restore', phase: 'apply', progress: { phase: 'apply', done: 0, total: 1 } })

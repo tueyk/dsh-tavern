@@ -29,6 +29,7 @@ export function waitingPagePhaseLabel(op, phaseName, state) {
   if (phaseName === 'local-backup') return '备份当前数据'
   if (phaseName === 'encrypt') return '备份当前数据'
   if (phaseName === 'upload') return '上传存档'
+  if (phaseName === 'staging') return '下载并准备恢复数据'
   if (phaseName === 'staged') return '准备恢复数据'
   if (phaseName === 'manifest') return '保存存档'
   if (phaseName === 'apply') return '恢复酒馆数据'
@@ -64,11 +65,11 @@ export function waitingProgress(job) {
   } else {
     const total = Number(progress.total) || 0
     const done = Number(progress.done) || 0
-    const bytes = Number(progress.uploadedBytes) || 0
+    const bytes = Number(progress.bytes ?? progress.uploadedBytes) || 0
     if (total > 0) {
       indeterminate = false
       percent = Math.max(0, Math.min(100, Math.round(done * 100 / total)))
-      detail = done + ' / ' + total
+      detail = done + ' / ' + total + (phaseName === 'staging' ? ' 块' : '')
       if (bytes > 0) detail += ' · ' + formatWaitingBytes(bytes)
     } else if (phaseName === 'staged') {
       detail = '已处理 ' + (Number(progress.files) || 0) + ' 个文件'
