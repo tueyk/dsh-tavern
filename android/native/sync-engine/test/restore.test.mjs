@@ -9,6 +9,7 @@ import { createVaultRecord, deriveSubkeys, encryptChunk } from '../lib/crypto.mj
 import { SyncError } from '../lib/errors.mjs'
 import { createPortableManifest } from '../lib/scope.mjs'
 import { zstdDecompress } from '../lib/sessions.mjs'
+import { splitZstdFrames } from './zstd-frames.mjs'
 import {
   MANAGED_ROOTS, applyStagedTree, assertManifestCompatible, collectReusableChunks,
   recoverInterruptedApply, stageRestore,
@@ -162,7 +163,12 @@ test('stageRestore materializes path bindings and sessions, then apply replaces 
     assert.deepEqual(await fs.readFile(path.join(staging, 'profile-data/tavern/data/assets/big.bin')), fx.src.binary)
     assert.equal((await fs.stat(path.join(staging, 'profile-data/tavern/data/assets/empty.bin'))).size, 0)
     const targetSessionDir = path.join(staging, 'profile-data/tavern/sessions', projectKey(TARGET_CWD), 'session-test1')
-    const log = zstdDecompress(await fs.readFile(path.join(targetSessionDir, 'session.v4.jsonl.zstd'))).toString('utf8')
+    const stagedLog = await fs.readFile(path.join(targetSessionDir, 'session.v4.jsonl.zstd'))
+    const stagedFrames = splitZstdFrames(stagedLog)
+    assert.equal(stagedFrames.length, 2, '恢复后的会话日志应为 header 帧加事件帧')
+    const stagedHeader = zstdDecompress(stagedFrames[0]).toString('utf8')
+    assert.equal(stagedHeader.indexOf('\n'), stagedHeader.length - 1, '第一帧必须恰好是一行 header')
+    const log = zstdDecompress(stagedLog).toString('utf8')
     assert.match(log, new RegExp(`"cwd":"${TARGET_CWD.replaceAll('/', '\\/')}"`))
     assert.ok(log.includes('still here'))
     await assert.rejects(fs.access(path.join(staging, 'profile-data/tavern/data/tmp-uploads/junk')))
