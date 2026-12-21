@@ -307,6 +307,7 @@ function runEngine(request) {
         resolve({ type: 'result', ok: false, error: { code: 'ENGINE_EXITED', message: `同步引擎异常结束：${detail}` } })
         return
       }
+      if (result.ok !== true && stderr.trim()) void log(`同步引擎错误输出：${stderr.trim().slice(-4000)}`)
       resolve(result)
     })
     try {
@@ -504,7 +505,7 @@ async function run() {
     updatedAt: now(),
   }
   await persistJob(true)
-  await log(`任务结束：${finalStatus}`)
+  await log(`任务结束：${finalStatus}${error ? `（${error.code}：${error.message}）` : ''}`)
   if (activeServer) {
     await closeStatusServer(activeServer)
     activeServer = null
