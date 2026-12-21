@@ -6,6 +6,8 @@ DSH Tavern 把扩展功能交给第三方 **DSH 插件**：文生图、文生视
 
 宿主通过 `ctx.tavern.capabilities` 公布可选能力。插件按能力名和版本探测；新增能力不要求旧插件升级接口版本。当前 `galleryProvider: 1` 可把插件自己保存的图片列入 Tavern 对话画廊，适合没有正文轮次的卡片工作台图库；`pricingProvider: 1` 让插件给界面报会话模型的价格。两者都见[媒体与数据](plugin-api-data.md)。
 
+`contextCompaction: 1` 提供只读的上下文压缩设置查询 `getContextCompaction()`，用于需要知道酒馆自身压缩是否已关闭的记忆类插件；前后台各有独立的 `manual`、`rounds`、`percent`、`off` 模式，没有活动对局也能读取全局值。见[游戏 API](plugin-api-game.md)。
+
 生图扩展另提供 `imageModels: 1`（查询已配置模型、指定来源和模型生成）、`imageLibrary: 1`（提供与查询人物、服装库），用法与数据契约见[生图模型与人物、服装库](plugin-api-data.md)。
 
 独立桌游或多角色玩法使用 `capabilities.gameMode === 1`：通过 `gameMode` 管理状态、行动和玩家投影，通过 `registerGameModeView` 提供大厅与整页界面，并可复用已注册成员的持久子代理。需要由外部 Opening 插件向目标卡 GameMode 交接冻结起始包并读回证明时，可探测 `capabilities.gameModeHandoff === 1`，由目标 `gameMode` 声明 `handoff` 适配器并通过 `ctx.tavern.gameModeHandoff` 完成首次初始化与只读读回。需要复用的轻量级快判（例如难度分级、门槛裁定或状态评估）时可探测 `capabilities.decisionJudge === 1`，直接调用宿主配置的决策模型接口 `decisionJudgeStatus()` 与 `judgeDecision(...)`。以上均见[玩法 API](plugin-api-game.md)和[浏览器 API](plugin-api-ui.md)。
@@ -235,4 +237,3 @@ ctx.tavern.replyRewriter({
 ## 缺接口怎么办
 
 Tavern 尽量开放接口，并保持每个接口简单、稳定；接口按插件实际用到的内容补充，实在不能开放的会说明原因。现有接口和 DSH 自带的服务都做不到时，请提一个[插件接口需求](https://github.com/flizzywine/dsh-tavern/issues/new?template=plugin-api.yml)，写清要做的插件、卡在哪一步、试过什么办法。请不要靠改 Tavern 源码或读 Tavern 数据文件绕过去，那样 Tavern 一更新插件就会失效。
-

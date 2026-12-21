@@ -2751,3 +2751,35 @@ test('楼层行动摘要只读取当前收据版本、本卡行动和声明的�
   dispose()
   assert.equal(await api.variableReceiptAction(args), null)
 })
+
+test('contextCompaction：读取全局压缩设置、区分前后台且无对局也可调用', { skip: !cordis }, async t => {
+  let settings = {
+    contextCompaction: {
+      foreground: { mode: 'rounds', rounds: 20, percent: 80, retainRounds: 10, revision: 3 },
+      background: { mode: 'off', rounds: 20, percent: 80, revision: 4 },
+    },
+  }
+  const h = await harness(t, { readTavernSettings: async () => structuredClone(settings) })
+  let tavern
+  await h.root.plugin({ name: 'continuity', inject: ['tavern'], apply(ctx) { tavern = ctx.tavern } })
+  assert.equal(tavern.capabilities.contextCompaction, 1)
+  const first = await tavern.getContextCompaction()
+  assert.deepEqual(first, {
+    foreground: { mode: 'rounds', rounds: 20, percent: 80, retainRounds: 10 },
+    background: { mode: 'off', rounds: 20, percent: 80 },
+  })
+  first.foreground.mode = 'off'
+  assert.equal((await tavern.getContextCompaction()).foreground.mode, 'rounds', 'result is a defensive copy')
+  settings = {
+    contextCompaction: {
+      foreground: { mode: 'off', rounds: 20, percent: 80, retainRounds: 4, revision: 5 },
+      background: { mode: 'percent', rounds: 20, percent: 65, revision: 6 },
+    },
+  }
+  assert.deepEqual(await tavern.getContextCompaction(), {
+    foreground: { mode: 'off', rounds: 20, percent: 80, retainRounds: 4 },
+    background: { mode: 'percent', rounds: 20, percent: 65 },
+  })
+  await tavern.getContextCompaction({ gameId: 'game-1' })
+  await assert.rejects(tavern.getContextCompaction({ gameId: 'missing' }), /不存在/)
+})

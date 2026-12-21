@@ -23,6 +23,7 @@ import { validateForegroundHidden, validateForegroundVisible } from './domain/mv
 import { matchMvuVisibilityRule } from './domain/mvu-visibility.js'
 import { pointerSegments } from './domain/mvu-write-gate.js'
 import { matchWorldbookEntrySelector, normalizeWorldbookEntryPatch } from './domain/worldbook-gate.js'
+import { contextCompactionPolicy } from './domain/auto-compaction.js'
 
 import { VOICE_TEXT_INSTRUCTIONS } from './domain/dialogue-bubbles.js'
 
@@ -215,6 +216,7 @@ export function createTavernPluginApi(deps) {
     ...(deps.readStorySummaries && deps.readStoryRevision ? { storySummaries: 1 } : {}),
     ...(deps.writingSources ? { writingPreparation: 8 } : {}),
     ...(deps.readTavernSettings && deps.updateTavernSettings ? { bodyGenerationDefaults: 1 } : {}),
+    ...(deps.readTavernSettings ? { contextCompaction: 1 } : {}),
     ...(deps.generationPresets ? { generationPresets: 1 } : {}),
     ...(deps.regenerateLatest ? { regenerateTurn: 1 } : {}),
     ...(deps.generateCandidates ? { generateCandidates: 1 } : {}),
@@ -1409,6 +1411,15 @@ export function createTavernPluginApi(deps) {
     async getCardContext({ gameId, turn } = {}) { return await deps.readCardContext(await requireTurn(gameId, turn, this)) },
     async getStorySettingPrefix({ gameId } = {}) { return (await deps.readStorySettingPrefix?.((await requireGame(gameId)).sessionId)) ?? '' },
     async getRequestContext({ gameId, turn } = {}) { return structuredClone((await deps.readRequestContext?.((await requireGame(gameId)).sessionId, positiveTurn(turn))) ?? null) },
+    async getContextCompaction({ gameId } = {}) {
+      if (!deps.readTavernSettings) throw fail('当前版本不支持读取上下文压缩设置', 'TAVERN_PLUGIN_NOT_FOUND')
+      if (gameId !== undefined && gameId !== null) await requireGame(gameId)
+      const policy = contextCompactionPolicy((await deps.readTavernSettings()).contextCompaction)
+      return {
+        foreground: { mode: policy.foreground.mode, rounds: policy.foreground.rounds, percent: policy.foreground.percent, retainRounds: policy.foreground.retainRounds },
+        background: { mode: policy.background.mode, rounds: policy.background.rounds, percent: policy.background.percent },
+      }
+    },
 
     // Name-only figure references, using the same installed catalogue as a game stage lease.
     async resolveStageFigures({gameId, names} = {}) {
