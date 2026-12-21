@@ -161,6 +161,10 @@ function cloudArchiveJobBusy(job) {
     return job.status === "queued" || job.status === "running" || job.phase === "starting";
 }
 
+function releasePointerFocus(event) {
+    if (event && event.detail > 0 && event.currentTarget && typeof event.currentTarget.blur === "function") event.currentTarget.blur();
+}
+
 function CloudArchiveSection() {
     const h = React.createElement;
     const [status, setStatus] = React.useState(null);
@@ -343,16 +347,16 @@ function CloudArchiveSection() {
     const baseline = status && status.baseline ? status.baseline : null;
     const fieldStyle = { width: "100%", boxSizing: "border-box", padding: "6px 8px", borderRadius: 6, border: "1px solid var(--dsh-border, #8884)", background: "transparent", color: "inherit" };
     const rowStyle = { display: "flex", gap: 10, alignItems: "flex-start", padding: "8px 10px", border: "1px solid var(--dsh-border, #8884)", borderRadius: 8, marginBottom: 6, cursor: "pointer", width: "100%", boxSizing: "border-box", textAlign: "left", background: "transparent", color: "inherit" };
-    const selectedRowStyle = Object.assign({}, rowStyle, { borderColor: "var(--dsh-accent, #4a7dff)", background: "var(--dsh-surface-hover, rgba(74,125,255,.08))" });
+    const selectedRowStyle = Object.assign({}, rowStyle, { borderColor: "var(--dsh-ui-accent, #4a7dff)", background: "var(--dsh-ui-accent-soft, rgba(74,125,255,.08))" });
 
     function renderCloudRow(item) {
         const isSelected = selected && selected.kind === "cloud" && selected.id === item.id;
         const compatible = item.compatible !== false;
         const isBaseline = baseline && baseline.kind === "cloud" && baseline.id === item.id;
         return h("button", {
-            key: "cloud:" + item.id, type: "button", style: isSelected ? selectedRowStyle : rowStyle,
+            key: "cloud:" + item.id, type: "button", className: "dsh-tavern-cloud-archive-row", style: isSelected ? selectedRowStyle : rowStyle,
             "aria-pressed": isSelected, disabled: busy,
-            onClick: function () { setSelected({ kind: "cloud", id: item.id }); },
+            onClick: function (event) { setSelected({ kind: "cloud", id: item.id }); releasePointerFocus(event); },
         },
             h("input", { type: "radio", readOnly: true, checked: !!isSelected, style: { marginTop: 4 }, tabIndex: -1, "aria-hidden": true }),
             h("span", { style: { flex: 1, minWidth: 0, display: "block" } },
@@ -367,9 +371,9 @@ function CloudArchiveSection() {
         const isSelected = selected && selected.kind === "local" && selected.id === item.id;
         const isBaseline = baseline && baseline.kind === "local" && baseline.id === item.id;
         return h("button", {
-            key: "local:" + item.id, type: "button", style: isSelected ? selectedRowStyle : rowStyle,
+            key: "local:" + item.id, type: "button", className: "dsh-tavern-cloud-archive-row", style: isSelected ? selectedRowStyle : rowStyle,
             "aria-pressed": isSelected, disabled: busy,
-            onClick: function () { setSelected({ kind: "local", id: item.id }); },
+            onClick: function (event) { setSelected({ kind: "local", id: item.id }); releasePointerFocus(event); },
         },
             h("input", { type: "radio", readOnly: true, checked: !!isSelected, style: { marginTop: 4 }, tabIndex: -1, "aria-hidden": true }),
             h("span", { style: { flex: 1, minWidth: 0, display: "block" } },
@@ -390,7 +394,7 @@ function CloudArchiveSection() {
             h("h2", { style: { marginTop: 0 } }, "云端存档"),
             h("p", { className: "dsh-tavern-settings-desc" },
                 "连接自己的云端存档服务后，可以上传一份新的完整存档，或从云端列表与本机备份中选一份恢复。存档与传输使用访问令牌鉴权，云端与本机备份均为明文。"),
-            h("label", { style: { display: "block", marginBottom: 10 } },
+            changingToken ? null : h("label", { style: { display: "block", marginBottom: 10 } },
                 h("span", { style: { display: "block", marginBottom: 4 } }, "服务器地址"),
                 h("input", {
                     type: "url", value: serverUrlInput, disabled: busy, placeholder: "例如 https://你的服务器:9448/cloud-save",
@@ -413,7 +417,7 @@ function CloudArchiveSection() {
 
     return h("div", { className: "dsh-tavern-settings-section dsh-tavern-cloud-archive" },
         h("h2", { style: { marginTop: 0 } }, "云端存档"),
-        h("p", { className: "dsh-tavern-settings-desc" }, "已连接：", status.serverUrl,
+        h("p", { className: "dsh-tavern-settings-desc" }, "已连接云端存档服务",
             h("button", { type: "button", className: "dsh-tavern-btn", style: { marginLeft: 8 }, disabled: busy || jobActive, onClick: function () { setChangingToken(true); setServerUrlInput(status.serverUrl || ""); setTokenInput(""); setError(""); setNotice(""); } }, "更换访问令牌")),
         h("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", margin: "12px 0" } },
             h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || jobActive, onClick: function () { void startUpload(); } }, "上传为新存档"),
