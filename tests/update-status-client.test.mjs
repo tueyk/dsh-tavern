@@ -31,7 +31,7 @@ function updaterHarness({ call, initial = { phase: 'loading', host: 'cli' }, ask
   })
   controller.subscribe(() => states.push(controller.getSnapshot()))
   controller.start()
-  return { checkUpdate: controller.check, performUpdate: controller.perform, cancelUpdate: controller.cancel, restartUpdate: controller.restart,
+  return { checkUpdate: controller.check, performUpdate: controller.perform, cancelUpdate: controller.cancel, restartUpdate: controller.restart, setChannel: controller.setChannel,
     isUpdateBusy: controller.isBusy, reports, cleared, states, calls, signals, timeoutDurations,
     expire: () => { for (const timer of [...timers.values()]) timer.fn() },
     status: controller.getSnapshot, poll: () => [...intervals.values()].find(item => item.ms === 2500)?.fn(),
@@ -196,5 +196,22 @@ test('restartUpdate 调用 restartDesktopUpdate，自动退出失败时给出手
   await h.restartUpdate()
   assert.deepEqual(h.calls, ['restartDesktopUpdate'])
   assert.match(h.status().error, /请从应用菜单或托盘退出 DeepSeek Harness/)
+  h.stop()
+})
+
+test('setChannel 调用 setUpdateChannel 并发布新通道的状态', async () => {
+  const next = { phase: 'update-available', host: 'cli', releaseChannel: 'test' }
+  const h = updaterHarness({
+    initial: { phase: 'update-available', host: 'cli', releaseChannel: 'main' },
+    call: async (method, args) => {
+      assert.equal(method, 'setUpdateChannel')
+      assert.deepEqual(args, { channel: 'test' })
+      return { status: next }
+    },
+  })
+  await tick()
+  await h.setChannel('test')
+  assert.deepEqual(h.calls, ['setUpdateChannel'])
+  assert.equal(h.status().releaseChannel, 'test')
   h.stop()
 })

@@ -86,6 +86,9 @@ export function createMaintenanceHandlers(deps) {
     async setUpdateSource(args) {
       return { status: await applicationUpdater.setUpdateSource(args?.source) }
     },
+    async setUpdateChannel(args) {
+      return { status: await applicationUpdater.setUpdateChannel(args?.channel) }
+    },
     async checkUpdate(args) {
       return { status: await applicationUpdater.check(args?.source ? { source: args.source } : undefined) }
     },

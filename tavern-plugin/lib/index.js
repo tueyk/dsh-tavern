@@ -358,7 +358,7 @@ async function createCardStageIfPresent(options) {
   }
 }
 const LAZY_APPLICATION_UPDATER_METHODS = Object.freeze([
-  'check', 'start', 'setUpdateSource', 'inspectOffline', 'startOffline', 'cancel', 'status',
+  'check', 'start', 'setUpdateSource', 'setUpdateChannel', 'inspectOffline', 'startOffline', 'cancel', 'status',
 ])
 export function createLazyApplicationUpdater({ dataRoot, options, load = () => import('./application-updater.js') }) {
   let applicationUpdaterPromise = null

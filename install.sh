@@ -46,9 +46,12 @@ case ${INSTALL_HOST} in
   *) echo "安装失败：不支持宿主 ${INSTALL_HOST}" >&2; exit 1 ;;
 esac
 
-REPOSITORY=${DSH_TAVERN_REPOSITORY:-flizzywine/dsh-tavern}
+RELEASE_CHANNEL=${DSH_TAVERN_RELEASE_CHANNEL:-main}
+if [ "$RELEASE_CHANNEL" != "test" ]; then RELEASE_CHANNEL=main; fi
+export DSH_TAVERN_RELEASE_CHANNEL="$RELEASE_CHANNEL"
+REPOSITORY=${DSH_TAVERN_REPOSITORY:-tueyk/dsh-tavern}
 REPOSITORY_URL=${DSH_TAVERN_GIT_URL:-https://github.com/${REPOSITORY}.git}
-CDN_METADATA_URL=${DSH_TAVERN_CDN_METADATA_URL:-https://cdn.jsdelivr.net/gh/${REPOSITORY}@runtime-archive-main/dsh-tavern-runtime.json}
+CDN_METADATA_URL=${DSH_TAVERN_CDN_METADATA_URL:-https://cdn.jsdelivr.net/gh/${REPOSITORY}@runtime-archive-${RELEASE_CHANNEL}/dsh-tavern-runtime.json}
 CDN_ROOT_URL=${DSH_TAVERN_CDN_ROOT_URL:-https://cdn.jsdelivr.net/gh/${REPOSITORY}}
 # This installer's release (package.json, written by bin/build-installer-scripts.mjs): never install older code.
 INSTALLER_VERSION='3.7.0'
