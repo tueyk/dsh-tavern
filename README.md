@@ -267,13 +267,13 @@ curl -fsSL https://raw.githubusercontent.com/flizzywine/dsh-tavern/main/scripts/
 Windows（PowerShell）：
 
 ```powershell
-$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
+$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://raw.githubusercontent.com/tueyk/dsh-tavern/runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
 ```
 
 macOS / Linux：
 
 ```sh
-curl -fsSL 'https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
+curl -fsSL 'https://raw.githubusercontent.com/tueyk/dsh-tavern/runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
 ```
 
 - **CDN 加速（国内无代理可用）**
@@ -281,13 +281,13 @@ curl -fsSL 'https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-arch
 Windows（PowerShell）：
 
 ```powershell
-$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
+$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://cdn.jsdelivr.net/gh/tueyk/dsh-tavern@runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
 ```
 
 macOS / Linux：
 
 ```sh
-curl -fsSL 'https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
+curl -fsSL 'https://cdn.jsdelivr.net/gh/tueyk/dsh-tavern@runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
 ```
 
 装好后用 `dsh-tavern start` 启动，按显示的地址在浏览器打开。更新时打开 **设置 → 酒馆启动器 → 酒馆版本与更新**（也可在更新区切换更新源「自动 / 仅 GitHub 直连 / CDN 加速」与更新通道「稳定版 main / 测试版 test」），点 **检查更新**，发现新版后点 **更新酒馆**。安装完成后酒馆服务会自动重启，刷新页面即可加载新版。也可以在终端运行 `dsh-tavern update`（或 `dsh-tavern update --source github` 强制直连 GitHub）。
