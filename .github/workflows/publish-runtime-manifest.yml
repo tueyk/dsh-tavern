@@ -1,21 +1,7 @@
 name: Publish runtime manifest
 
 on:
-  push:
-    branches: [main, test]
-    paths-ignore:
-      - dsh-tavern-runtime.json
-      - android/native/latest.json
-      - 'website/**'
-      - 'docs/**'
-      - 'tests/**'
-      - 'testsets/**'
-      - '**/*.md'
-      - bin/build-website.mjs
-      - bin/sync-wiki-references.mjs
-      - .github/workflows/publish-website.yml
-      - .github/workflows/publish-official-launcher.yml
-  # 手动重发：分支被回退或清单指向的提交已下线时，按当前 HEAD 重建并重新发布。
+  # 手动发版/重发：在 GitHub Actions 手动运行本工作流并选择 main 或 test 分支；push 不再自动触发。
   workflow_dispatch:
 
 permissions:
