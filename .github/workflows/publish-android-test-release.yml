@@ -1,0 +1,41 @@
+name: Publish Android test release
+
+on:
+  push:
+    tags:
+      - 'android-test-*'
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download APK and verify checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -kfsSL --retry 5 --retry-delay 3 'https://123.206.103.117:9448/__dsht_test_apk_20261222__' -o dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk
+          printf '%s  %s\n' '459bc1c7331aeb24d03ea953e77fab81259b6581ce58363190707623449d8a0e' 'dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk' > dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk.sha256
+          sha256sum -c dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk.sha256
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp android/native/latest.json dsh-tavern-native.json
+          gh release create "$TAG" \
+            --verify-tag \
+            --title "安卓测试版 3.7-rc3-sh.0.1-test" \
+            --notes "自维护测试通道首个安装包（versionCode 22，arm64-v8a）。源码热更新与运行时下载保持关闭。安装包 SHA-256：459bc1c7331aeb24d03ea953e77fab81259b6581ce58363190707623449d8a0e" \
+            --prerelease \
+            --latest=false \
+            dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk \
+            dsh-tavern-beta-3.7-rc3-sh.0.1-test-arm64.apk.sha256 \
+            dsh-tavern-native.json
