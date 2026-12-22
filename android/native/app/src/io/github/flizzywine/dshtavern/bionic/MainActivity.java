@@ -131,7 +131,7 @@ public final class MainActivity extends Activity {
     };
     private volatile SessionNotifier.Diagnostics notifyDiagCache;
     private final Runnable deferredApkCheck = () -> {
-        if (!TavernService.SELF_HOSTED_BUILD) send(TavernService.ACTION_APK_CHECK);
+        sendApkCheck(false);
     };
     private final ThermalMonitor.Listener thermalListener = (throttled, status) -> {
         if (nativeBridge != null) nativeBridge.pushThermalState(throttled, status);
@@ -146,6 +146,11 @@ public final class MainActivity extends Activity {
 
     private void send(String action) {
         startForegroundService(TavernService.intent(this, action));
+    }
+
+    private void sendApkCheck(boolean force) {
+        startForegroundService(TavernService.intent(this, TavernService.ACTION_APK_CHECK)
+                .putExtra(TavernService.EXTRA_APK_CHECK_FORCE, force));
     }
 
     private void openCloudArchive() {
@@ -646,7 +651,9 @@ public final class MainActivity extends Activity {
         startStop = segment(track, "停止", v -> send("running".equals(TavernService.phase) || "starting".equals(TavernService.phase)
                 || "preparing".equals(TavernService.phase) ? TavernService.ACTION_STOP : TavernService.ACTION_START));
 
-        heading(c, TavernService.SELF_HOSTED_BUILD ? "更新（自维护版已关闭官方更新）" : "更新");
+        heading(c, TavernService.SELF_HOSTED_BUILD
+                ? "更新（" + ("test".equals(TavernService.updateChannel(this)) ? "测试通道 test" : "稳定通道 main") + "）"
+                : "更新");
         LinearLayout updates = card(c, 0);
         updateStatusRow = row(updates, 0);
         updateStatusDot = new View(this);
@@ -667,7 +674,8 @@ public final class MainActivity extends Activity {
         check = secondary(updateButtonsRow, "检查更新", false, v -> {
             TavernService.updateState = "checking";
             TavernService.updateMessage = "正在检查更新";
-            send(TavernService.ACTION_CHECK);
+            if (TavernService.SELF_HOSTED_BUILD) sendApkCheck(true);
+            else send(TavernService.ACTION_CHECK);
             render();
         });
         updateAction = secondary(updateButtonsRow, "立即更新", true, v -> onUpdateAction());

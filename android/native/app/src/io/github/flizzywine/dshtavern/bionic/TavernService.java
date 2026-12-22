@@ -69,8 +69,9 @@ import java.util.zip.ZipOutputStream;
  * 所有操作在一个串行线程里执行；界面通过静态字段读取状态。
  */
 public final class TavernService extends Service {
-    /** 自维护改包：禁用官方安装包更新、源码热更和官方运行时下载，避免覆盖同步 UI/引擎。 */
+    /** 自维护改包：只保留自维护仓库的安装包更新；源码热更新与运行时下载保持关闭，避免覆盖同步 UI/引擎。 */
     static final boolean SELF_HOSTED_BUILD = true;
+    static final String UPDATE_REPO = "tueyk/dsh-tavern";
     static final int PORT = 3081;
     static final String ACTION_START = "start", ACTION_STOP = "stop", ACTION_RESTART = "restart", ACTION_EXIT = "exit",
             ACTION_CHECK = "check", ACTION_SOURCE_UPDATE = "source-update",
@@ -85,17 +86,13 @@ public final class TavernService extends Service {
             EXTRA_RESCUE_INCLUDE_IMAGES = "rescueIncludeImages",
             EXTRA_RESCUE_RAW_ONLY = "rescueRawOnly",
             EXTRA_RUNTIME_ID = "runtimeId",
-            EXTRA_RUNTIME_JSON = "runtimeJson";
+            EXTRA_RUNTIME_JSON = "runtimeJson",
+            EXTRA_APK_CHECK_FORCE = "apkCheckForce";
     static final String EXTRA_SYNC_CONFIRM_ID = "syncConfirmId";
     static final String EXTRA_SYNC_CONFIRM_OK = "syncConfirmOk";
     static final String PREFS = "launcher";
-    // 新版安装包的发布信息：先读 GitHub raw（不滞后），失败再读 jsDelivr。与酒馆 Release 解耦，发新酒馆版本不影响它。
-    static final String[] APK_FEEDS = {
-            "https://raw.githubusercontent.com/flizzywine/dsh-tavern/main/android/native/latest.json",
-            "https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@main/android/native/latest.json",
-            // 1.0.0-beta.1 读的旧地址：新地址还没发布时兜底。
-            "https://github.com/flizzywine/dsh-tavern/releases/latest/download/dsh-tavern-native.json"};
-    // 可选 DSH 运行时扩展包目录清单：先读 GitHub raw，失败再读 jsDelivr；测试源可用 extra-env 的 DSH_NATIVE_RUNTIME_FEED 覆盖。
+    // 安装包发布信息读本通道分支的 android/native/latest.json（由 APK 内置源码的分支决定）；不再兜底跨通道的 releases/latest。
+    // 可选 DSH 运行时扩展包目录清单保留官方上游地址；自维护构建已关闭运行时下载，此清单不可达。
     static final String[] RUNTIME_FEEDS = {
             "https://raw.githubusercontent.com/flizzywine/dsh-tavern/main/android/native/runtimes.json",
             "https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@main/android/native/runtimes.json"};
@@ -130,9 +127,8 @@ public final class TavernService extends Service {
     static volatile List<String> lanIps = Collections.emptyList();
     static volatile String lanError;
     // 更新
-    static volatile String updateState = SELF_HOSTED_BUILD ? "disabled" : "idle"; // idle checking up-to-date source apk needs-apk updating downloading ready installing error disabled
-    static volatile String updateMessage = SELF_HOSTED_BUILD
-            ? "此版本为自维护构建，官方应用内更新、源码热更新与运行时下载已关闭。" : "";
+    static volatile String updateState = "idle"; // idle checking up-to-date source apk needs-apk updating downloading ready installing error disabled
+    static volatile String updateMessage = "";
     static volatile JSONObject apkRelease;
     static volatile String apkFile;
     // 启动页自动检查到的新版安装包：需要弹窗提示时非空（已排除用户跳过的版本）。
@@ -301,14 +297,11 @@ public final class TavernService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null || intent.getAction() == null ? ACTION_START : intent.getAction();
-        if (SELF_HOSTED_BUILD && (ACTION_APK_CHECK.equals(action) || ACTION_CHECK.equals(action)
-                || ACTION_SOURCE_UPDATE.equals(action) || ACTION_DOWNLOAD_APK.equals(action)
+        if (SELF_HOSTED_BUILD && (ACTION_CHECK.equals(action) || ACTION_SOURCE_UPDATE.equals(action)
                 || ACTION_RUNTIME_LIST.equals(action) || ACTION_RUNTIME_SWITCH.equals(action)
                 || ACTION_RUNTIME_REMOVE.equals(action))) {
             updateState = "disabled";
-            updateMessage = "此版本为自维护构建，官方应用内更新、源码热更新与运行时下载已关闭。";
-            apkNotice = null;
-            apkRelease = null;
+            updateMessage = "此版本为自维护构建，源码热更新与运行时下载已关闭，仅支持更新安装包。";
             return START_STICKY;
         }
         if (ACTION_SYNC_RUN.equals(action)) {
@@ -331,7 +324,8 @@ public final class TavernService extends Service {
         }
         // 安装包检查、救援只读扫描与缓存清理不排进串行线程，不打断运行中的酒馆服务。
         if (ACTION_APK_CHECK.equals(action)) {
-            new Thread(this::apkCheck, "apk-check").start();
+            final boolean force = intent != null && intent.getBooleanExtra(EXTRA_APK_CHECK_FORCE, false);
+            new Thread(() -> apkCheck(force), "apk-check").start();
             return START_STICKY;
         }
         if (ACTION_RESCUE_LIST.equals(action)) {
@@ -899,6 +893,23 @@ public final class TavernService extends Service {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 自维护更新通道跟随 APK 内置源码的分支：test 分支构建为测试通道，其余按 main。 */
+    static String updateChannel(Context context) {
+        try (InputStream in = context.getAssets().open("payload-source.json")) {
+            String branch = new JSONObject(new String(readAll(in), StandardCharsets.UTF_8)).optString("branch", "main").trim();
+            return "test".equals(branch) ? "test" : "main";
+        } catch (Throwable t) {
+            return "main";
+        }
+    }
+
+    static String[] apkFeeds(Context context) {
+        String branch = updateChannel(context);
+        return new String[]{
+                "https://raw.githubusercontent.com/" + UPDATE_REPO + "/" + branch + "/android/native/latest.json",
+                "https://cdn.jsdelivr.net/gh/" + UPDATE_REPO + "@" + branch + "/android/native/latest.json"};
     }
 
     private JSONObject payloadAgyLink() {
@@ -2193,14 +2204,14 @@ public final class TavernService extends Service {
     }
 
     /** 启动时调用：6 小时内用上次读到的发布信息，否则联网读。失败只记日志，不打扰用户。 */
-    private void apkCheck() {
+    private void apkCheck(boolean force) {
         if (!apkChecking.compareAndSet(false, true)) return;
         try {
             SharedPreferences p = prefs();
             boolean custom = extraEnv().containsKey("DSH_NATIVE_APK_FEED");
             String cached = p.getString("apkLatest", null);
             JSONObject feed;
-            if (!custom && cached != null && System.currentTimeMillis() - p.getLong("apkCheckedAt", 0) < APK_CHECK_INTERVAL_MS) {
+            if (!custom && !force && cached != null && System.currentTimeMillis() - p.getLong("apkCheckedAt", 0) < APK_CHECK_INTERVAL_MS) {
                 feed = new JSONObject(cached);
             } else {
                 feed = fetchApkFeed();
@@ -2208,12 +2219,27 @@ public final class TavernService extends Service {
             }
             updateNotice(feed);
             String us = updateState;
-            if (apkRelease != null && ("idle".equals(us) || "up-to-date".equals(us))) {
+            if (apkRelease != null && ("idle".equals(us) || "checking".equals(us) || "up-to-date".equals(us))) {
                 updateState = "apk";
                 updateMessage = apkMessage(apkRelease);
+            } else if (apkRelease == null && ("idle".equals(us) || "checking".equals(us) || "up-to-date".equals(us))) {
+                long current = 0;
+                try {
+                    current = versionCode();
+                } catch (Exception ignored) {
+                }
+                if (feed.optLong("versionCode") > current) {
+                    updateState = "error";
+                    updateMessage = "发现新版本，但安装包与本机版本不匹配（签名或版本信息不一致），未提供更新。";
+                } else {
+                    updateState = "up-to-date";
+                    updateMessage = "已是最新";
+                }
             }
         } catch (Throwable t) {
             log("检查新版安装包失败：" + (t.getMessage() != null ? t.getMessage() : t));
+            updateState = "error";
+            updateMessage = "检查新版安装包失败：" + (t.getMessage() != null ? t.getMessage() : t);
         } finally {
             apkChecking.set(false);
         }
@@ -2262,7 +2288,7 @@ public final class TavernService extends Service {
     /** 依次读各发布信息地址，返回第一个有效的；extra-env 的 DSH_NATIVE_APK_FEED 覆盖全部（测试用）。 */
     private JSONObject fetchApkFeed() throws Exception {
         String custom = extraEnv().get("DSH_NATIVE_APK_FEED");
-        String[] feeds = custom != null && !custom.isEmpty() ? new String[]{custom} : APK_FEEDS;
+        String[] feeds = custom != null && !custom.isEmpty() ? new String[]{custom} : apkFeeds(this);
         StringBuilder errors = new StringBuilder();
         for (String feed : feeds) {
             try {
