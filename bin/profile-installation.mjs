@@ -258,7 +258,9 @@ export async function recordInstalledRelease(options = {}) {
   }
   if (!/^[0-9a-f]{40}$/i.test(commit)) {
     const request = options.request || fetch
-    const response = await request(options.commitUrl || process.env.DSH_TAVERN_COMMIT_URL || DEFAULT_COMMIT_URL, {
+    const channel = process.env.DSH_TAVERN_RELEASE_CHANNEL === 'test' ? 'test' : 'main'
+    const commitUrl = options.commitUrl || process.env.DSH_TAVERN_COMMIT_URL || (channel === 'test' ? `https://api.github.com/repos/tueyk/dsh-tavern/commits/test` : DEFAULT_COMMIT_URL)
+    const response = await request(commitUrl, {
       cache: 'no-store', headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(5000),
     })
     if (!response.ok) throw new Error(`GitHub commit HTTP ${response.status}`)

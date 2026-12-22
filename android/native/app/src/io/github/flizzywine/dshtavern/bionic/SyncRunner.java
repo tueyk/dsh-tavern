@@ -40,7 +40,7 @@ import java.util.concurrent.TimeUnit;
 /**
  * 云端存档引擎子进程管理器：解包 assets/sync-engine、启动 Node 引擎、解析 NDJSON 事件、
  * 等待确认/转发取消、维护界面可读的内存状态，以及本机恢复日志/暂存目录/孤立安全备份的启动清理。
- * 令牌、恢复密钥、主密钥只通过 stdin 首帧或 secret 行传递，不写入日志、静态界面状态或 Intent。
+ * 访问令牌从本机明文连接配置读入后只写入引擎 stdin 首帧，不写入日志、静态界面状态或 Intent。
  */
 final class SyncRunner {
     private static final Object VIEW_LOCK = new Object();
@@ -48,6 +48,8 @@ final class SyncRunner {
     private static final Object QUEUE_LOCK = new Object();
     private static final String LOG_TAG = "sync";
     private static final int MAX_ENGINE_STDOUT_BYTES = 16 * 1024 * 1024;
+    /** 明文模式下引擎仍要求非空的 vaultKey 入参，这里固定传 32 字节全零占位（不属于任何密钥）。 */
+    private static final String ZERO_VAULT_KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
     // ---- 界面/服务只读的共享状态（Activity 与 TavernService 在同一进程） ----
     private static volatile boolean running;
@@ -346,7 +348,6 @@ final class SyncRunner {
                     engineStdin.flush();
                     if (cancelRequested) p.destroy();
                 }
-                String capturedVaultKey = null;
                 JSONObject rawResult = null;
                 int stdoutBytes = 0;
                 java.io.BufferedReader reader = new java.io.BufferedReader(
@@ -367,9 +368,7 @@ final class SyncRunner {
                         }
                         String type = msg.optString("type", "");
                         if ("secret".equals(type)) {
-                            if ("vaultKey".equals(msg.optString("name", ""))) {
-                                capturedVaultKey = msg.optString("value", "");
-                            }
+                            // 明文模式不再保存引擎回传的占位密钥。
                             continue;
                         }
                         if ("event".equals(type)) {
@@ -433,20 +432,17 @@ final class SyncRunner {
                         data = new JSONObject();
                         published.put("data", data);
                     }
-                    boolean committed = postProcessSuccess(op, inputs, data, capturedVaultKey, stateObj, published);
-                    if (!committed && ("restore".equals(op) || "upload".equals(op))) {
-                        // secret save failure only affects setup/unlock; restore/upload always true
-                    }
+                    boolean committed = postProcessSuccess(op, inputs, data, stateObj);
                     stateUpdated = committed;
                     if ("restore".equals(op) && "restored".equals(data.optString("status", ""))) {
                         restoreTouchedData = true;
                     }
                 }
             }
-        } catch (LockedException e) {
-            published = errorResult(op, "SYNC_LOCKED", "请先填写访问令牌连接云端存档");
-        } catch (SecretSaveException e) {
-            published = errorResult(op, "SECRET_STORE_FAILED", "无法保存登录信息，请重试");
+        } catch (NotConnectedException e) {
+            published = errorResult(op, "SYNC_NOT_CONNECTED", "请先填写服务器地址和访问令牌连接云端存档");
+        } catch (ConfigSaveException e) {
+            published = errorResult(op, "CONFIG_SAVE_FAILED", "无法保存登录信息，请重试");
         } catch (Throwable t) {
             published = errorResult(op, "ENGINE_FAILED", safeShort(t.getMessage()));
             logSyncError(op, t);
@@ -543,14 +539,17 @@ final class SyncRunner {
         String op;
         String inputServerUrl;
         String inputToken;
-        JSONObject inputVault;
-        boolean persistSecretsAfterSuccess;
-        boolean setupOrUnlock;
     }
 
-    private static class SecretSaveException extends Exception {
-        SecretSaveException(Throwable cause) {
+    private static class ConfigSaveException extends Exception {
+        ConfigSaveException(Throwable cause) {
             super(cause);
+        }
+    }
+
+    private static final class NotConnectedException extends Exception {
+        NotConnectedException() {
+            super(new IllegalStateException("sync not connected"));
         }
     }
 
@@ -560,36 +559,19 @@ final class SyncRunner {
         ti.op = op;
         JSONObject req = new JSONObject();
         req.put("op", op);
-        SyncSecretStore.Secrets secrets = null;
         if ("setup".equals(op)) {
             ti.inputServerUrl = ui.optString("serverUrl", "").trim();
             if (ti.inputServerUrl.isEmpty()) throw new IllegalArgumentException("请输入云端存档服务地址");
             ti.inputToken = ui.optString("token", "");
             if (ti.inputToken.isEmpty()) throw new IllegalArgumentException("请输入云端访问令牌");
-            ti.setupOrUnlock = true;
-            ti.persistSecretsAfterSuccess = true;
             req.put("serverUrl", ti.inputServerUrl);
             req.put("token", ti.inputToken);
-        } else if ("unlock".equals(op)) {
-            ti.inputServerUrl = ui.optString("serverUrl", "").trim();
-            if (ti.inputServerUrl.isEmpty()) throw new IllegalArgumentException("请输入云端存档服务地址");
-            ti.inputToken = ui.optString("token", "");
-            String recoveryKey = ui.optString("recoveryKey", "");
-            if (ti.inputToken.isEmpty()) throw new IllegalArgumentException("请输入云端访问令牌");
-            if (recoveryKey.isEmpty()) throw new IllegalArgumentException("请输入恢复密钥");
-            ti.setupOrUnlock = true;
-            ti.persistSecretsAfterSuccess = true;
-            req.put("serverUrl", ti.inputServerUrl);
-            req.put("token", ti.inputToken);
-            req.put("recoveryKey", recoveryKey);
         } else {
-            secrets = new SyncSecretStore(app).load();
-            if (secrets == null) failLocked();
-            req.put("serverUrl", secrets.serverUrl);
-            req.put("token", secrets.token);
-            req.put("vaultKey", secrets.vaultKey);
-            if (secrets.vault != null) req.put("vault", secrets.vault);
-            ti.persistSecretsAfterSuccess = false;
+            SyncLocalConfig.Connection connection = new SyncLocalConfig(app).load();
+            if (connection == null) throw new NotConnectedException();
+            req.put("serverUrl", connection.serverUrl);
+            req.put("token", connection.token);
+            req.put("vaultKey", ZERO_VAULT_KEY);
         }
         if ("list".equals(op)) {
             req.put("localStoreDir", localStoreDir.getPath());
@@ -632,35 +614,19 @@ final class SyncRunner {
         return ti;
     }
 
-    private static void failLocked() throws SecretSaveException {
-        // Signal "locked" distinctly from a keystore write failure.
-        throw new LockedException();
-    }
-
-    private static final class LockedException extends SecretSaveException {
-        LockedException() {
-            super(new IllegalStateException("sync locked"));
-        }
-    }
-
     /**
-     * Apply success side effects before publishing: persist setup/unlock secrets, update state
+     * Apply success side effects before publishing: persist the local connection on setup, update state
      * pointers/baseline for upload/restore, filter list output. Returns whether state was updated.
      */
     private boolean postProcessSuccess(String op, TaskInputs ti, JSONObject data,
-                                       String capturedVaultKey, JSONObject state,
-                                       JSONObject published) throws Exception {
-        if ("setup".equals(op) || "unlock".equals(op)) {
+                                       JSONObject state) throws Exception {
+        if ("setup".equals(op)) {
             String status = data.optString("status", "");
-            if ("unlock".equals(op) || "created".equals(status) || "connected".equals(status)) {
-                if (capturedVaultKey == null || capturedVaultKey.isEmpty()) {
-                    throw new SecretSaveException(new IOException("missing captured vault key"));
-                }
+            if ("created".equals(status) || "connected".equals(status)) {
                 try {
-                    new SyncSecretStore(app).save(ti.inputServerUrl, ti.inputToken, capturedVaultKey,
-                            data.optJSONObject("vault"));
+                    new SyncLocalConfig(app).save(ti.inputServerUrl, ti.inputToken);
                 } catch (Throwable t) {
-                    throw new SecretSaveException(t);
+                    throw new ConfigSaveException(t);
                 }
             }
             return false;

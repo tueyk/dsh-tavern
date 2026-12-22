@@ -11,12 +11,14 @@ $UpdateSource = if ($Source) { $Source.Trim().ToLowerInvariant() } elseif ($env:
 if ($UpdateSource -notin @('auto', 'github', 'cdn')) { throw "不支持的更新源：$UpdateSource（可选：auto、github、cdn）" }
 $env:DSH_TAVERN_UPDATE_SOURCE = $UpdateSource
 
-$Repository = if ($env:DSH_TAVERN_REPOSITORY) { $env:DSH_TAVERN_REPOSITORY } else { 'flizzywine/dsh-tavern' }
+$ReleaseChannel = if ($env:DSH_TAVERN_RELEASE_CHANNEL -eq 'test') { 'test' } else { 'main' }
+$env:DSH_TAVERN_RELEASE_CHANNEL = $ReleaseChannel
+$Repository = if ($env:DSH_TAVERN_REPOSITORY) { $env:DSH_TAVERN_REPOSITORY } else { 'tueyk/dsh-tavern' }
 $RepositoryUrl = if ($env:DSH_TAVERN_GIT_URL) { $env:DSH_TAVERN_GIT_URL } else { "https://github.com/$Repository.git" }
 # This installer's release (package.json, written by bin/build-installer-scripts.mjs): never install older code.
 $InstallerVersion = '3.7.0'
 $MinNodeVersion = '24.9.0'
-$CdnMetadataUrl = if ($env:DSH_TAVERN_CDN_METADATA_URL) { $env:DSH_TAVERN_CDN_METADATA_URL } else { "https://cdn.jsdelivr.net/gh/$Repository@runtime-archive-main/dsh-tavern-runtime.json" }
+$CdnMetadataUrl = if ($env:DSH_TAVERN_CDN_METADATA_URL) { $env:DSH_TAVERN_CDN_METADATA_URL } else { "https://cdn.jsdelivr.net/gh/$Repository@runtime-archive-$ReleaseChannel/dsh-tavern-runtime.json" }
 $CdnRootUrl = if ($env:DSH_TAVERN_CDN_ROOT_URL) { $env:DSH_TAVERN_CDN_ROOT_URL.TrimEnd('/') } else { "https://cdn.jsdelivr.net/gh/$Repository" }
 $DshRoot = if ($env:DSH_HOME) { $env:DSH_HOME }
   elseif ($InstallHost -eq 'next' -and $env:DSH_DESKTOP_NEXT_HOME) { $env:DSH_DESKTOP_NEXT_HOME }

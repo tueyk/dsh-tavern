@@ -6,6 +6,7 @@ import { resolveTavernDataRoot } from '../domain/tavern-data.js'
 import { isTavernAgentSession } from '../domain/tavern-agent-scope.js'
 import { requestDesktopQuit } from '../../packages/dsh-tavern/lib/quit.mjs'
 import path from 'node:path'
+import { contextCompactionPolicy } from '../domain/auto-compaction.js'
 
 // Save upgrade, host patch, app update and diagnostics requests.
 // `deps` carries the services ../index.js builds; dispatchMethod routes by method name.
@@ -84,6 +85,9 @@ export function createMaintenanceHandlers(deps) {
     },
     async setUpdateSource(args) {
       return { status: await applicationUpdater.setUpdateSource(args?.source) }
+    },
+    async setUpdateChannel(args) {
+      return { status: await applicationUpdater.setUpdateChannel(args?.channel) }
     },
     async checkUpdate(args) {
       return { status: await applicationUpdater.check(args?.source ? { source: args.source } : undefined) }
@@ -180,7 +184,13 @@ export function createMaintenanceHandlers(deps) {
         if (record?.unchanged && (!includeMeta || hasMeta)) return { record }
 
         const settings = typeof readTavernSettings === 'function' ? await readTavernSettings().catch(() => null) : null
-        const compactionPolicy = settings?.contextCompaction || null
+        const contextCompaction = settings?.contextCompaction ? contextCompactionPolicy(settings.contextCompaction) : null
+        const compactionPolicy = contextCompaction
+          ? (effectiveScope === 'background' ? contextCompaction.background : contextCompaction.foreground)
+          : null
+        const compactionEnabled = contextCompaction
+          ? !(contextCompaction.foreground?.mode === 'off' && contextCompaction.background?.mode === 'off')
+          : true
         const reqProvider = record && !record.unchanged ? (record.provider || record.request?.provider) : ''
         const reqModel = record && !record.unchanged ? (record.model || record.request?.model) : ''
         let route = (reqProvider && reqModel)
@@ -206,6 +216,7 @@ export function createMaintenanceHandlers(deps) {
               scope: effectiveScope,
               contextWindow,
               compactionPolicy,
+              compactionEnabled,
               summaryOnly: true
             }
           }
@@ -228,6 +239,7 @@ export function createMaintenanceHandlers(deps) {
             scope: effectiveScope,
             contextWindow,
             compactionPolicy,
+            compactionEnabled,
             hasBackground,
             recentSeries
           }

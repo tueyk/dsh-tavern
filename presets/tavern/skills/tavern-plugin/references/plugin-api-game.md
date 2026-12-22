@@ -537,6 +537,28 @@ const volumes = await ctx.tavern.getStorySummaries({ gameId, turn, textVersion }
 
 没有压缩或没有覆盖依据可核对时返回 `[]`。旧版留下的卷、从原生检查点迁移的卷以及依赖这些卷的摘要仍可按原方式供正文模型使用。读取不会触发压缩、合卷或迁移。若读取过程中剧情存档发生变化，抛出 `TAVERN_PLUGIN_STALE_VERSION`。
 
+## `getContextCompaction({ gameId? })`
+
+`ctx.tavern.capabilities?.contextCompaction === 1` 时可用，返回当前全局生效的上下文压缩设置。不传参数时不需要有活动对局也能调用；传入 `gameId` 会校验该局存在，不存在时抛出 `TAVERN_PLUGIN_NOT_FOUND`。
+
+```js
+const { foreground, background } = await ctx.tavern.getContextCompaction()
+const storyPressureCompaction = foreground.mode === 'off'
+```
+
+返回结构：
+
+```json
+{
+  "foreground": { "mode": "manual", "rounds": 20, "percent": 80, "retainRounds": 10 },
+  "background": { "mode": "off", "rounds": 20, "percent": 80 }
+}
+```
+
+`mode` 为 `manual`、`rounds`、`percent`、`off` 之一；`rounds` 和 `percent` 始终返回当前保存的数值，即使当前模式不使用其中一个；`retainRounds` 只属于前台。`manual` 不等于 `off`：手动模式仍可手动压缩和恢复超限，`off` 才表示该侧完全停止压缩。
+
+前后台是两套独立设置：前台设置控制剧情和剧本游玩正文，后台设置只控制剧情时间线绑定的书记会话；润色师、生图、插件任务、卡片工作台等独立任务不受这两套设置影响。只关闭前台不会停止后台压缩。查询只读，不触发压缩，也不改变设置；每次调用读取当前保存的值，设置修改保存后下一次查询就是新值。返回对象是副本，修改它不会影响宿主设置。
+
 ## `getCharacterDesigns({ gameId })`、`readCharacterDesign({ gameId, name? })`、`saveCharacterDesign({ gameId, name, ... })`、`removeCharacterDesign({ gameId, name })`（第 2 版）
 
 这一局的人物设计档案（可用 `ctx.tavern.capabilities?.characterDesignTools === 1` 检查读写删能力）：正文、侧边导演和插件读同一份，生图插件画人物时用它，文字和图片的人物设定就不会各说各的。

@@ -279,10 +279,24 @@
 				const [busy, setBusy] = React.useState(false);
 				const [resultLabel, setResultLabel] = React.useState("");
 				const [resultTitle, setResultTitle] = React.useState("");
+				const [compactionEnabled, setCompactionEnabled] = React.useState(true);
 				const running = props.useSession(function (snapshot) { return snapshot.running; });
 				// all button instances share foreground + background progress.
 				const compaction = useCompactionState(props.sessionId);
 				const compacting = compaction.running || (busy && !compaction.settled);
+				React.useEffect(function () {
+					let active = true;
+					function load() {
+						rpc("getTavernSettings").then(function (result) {
+							if (!active) return;
+							const policy = result && result.settings && result.settings.contextCompaction;
+							setCompactionEnabled(!policy || !(policy.foreground && policy.background && policy.foreground.mode === "off" && policy.background.mode === "off"));
+						}, function () { if (active) setCompactionEnabled(true); });
+					}
+					load();
+					if (typeof window !== "undefined" && typeof window.addEventListener === "function") window.addEventListener("dsh-tavern-settings-changed", load);
+					return function () { active = false; if (typeof window !== "undefined" && typeof window.removeEventListener === "function") window.removeEventListener("dsh-tavern-settings-changed", load); };
+				}, []);
 				React.useEffect(function () {
 					if (busy && compaction.settled) setBusy(false);
 				}, [busy, compaction.settled]);
@@ -298,13 +312,16 @@
                         if (!operation) throw new Error((globalThis.__dshTavernT?.("common.3f64fe84") ?? "当前会话不支持剧情压缩"));
                         setResultTitle(compactionProgressTitle(operation));
                         if (operation.status !== "completed") throw new Error((globalThis.__dshTavernT ? globalThis.__dshTavernT("playControls.ea586400", { p0: compactionProgressTitle(operation) }) : ("上下文压缩未全部完成。" + compactionProgressTitle(operation))));
-                        setResultLabel(operation.backgroundSessionId ? (globalThis.__dshTavernT?.("playControls.88d3eed0") ?? "前台和后台已压缩") : (globalThis.__dshTavernT?.("playControls.1fec6eab") ?? "前台已压缩"));
+						const foregroundDone = operation.foreground?.status === "succeeded";
+						const backgroundDone = operation.background?.status === "succeeded";
+						setResultLabel(backgroundDone && foregroundDone ? (globalThis.__dshTavernT?.("playControls.88d3eed0") ?? "前台和后台已压缩") : backgroundDone ? (globalThis.__dshTavernT?.("playControls.compactionBackgroundDone") ?? "后台已压缩") : (globalThis.__dshTavernT?.("playControls.1fec6eab") ?? "前台已压缩"));
 						compactionRuns.finish(props.sessionId, runToken, null);
 					} catch (err) { compactionRuns.finish(props.sessionId, runToken, { phase: "failed", message: String(err && err.message || err) }); }
 					finally { setBusy(false); liveTavernView.invalidate(props.sessionId); }
 				}
 				const progress = compactionProgressTitle(compaction.operation);
 				const title = compacting ? (globalThis.__dshTavernT ? globalThis.__dshTavernT("playControls.7a0d54e9", { p0: progress ? " " + progress : "" }) : ("压缩中…" + (progress ? " " + progress : ""))) : resultTitle || progress || (globalThis.__dshTavernT?.("common.14a84866") ?? "压缩上下文");
+				if (!compactionEnabled) return null;
 				return React.createElement("button", { className: props.inMenu ? "" : "dsh-tavern-choice-trigger", role: props.inMenu ? "menuitem" : undefined, disabled: compacting || running, "aria-busy": compacting, "aria-label": compacting ? (globalThis.__dshTavernT?.("common.29e5e0e4") ?? "压缩中…") : (globalThis.__dshTavernT?.("common.14a84866") ?? "压缩上下文"), title: title, onClick: compactContext }, compacting ? (globalThis.__dshTavernT?.("common.29e5e0e4") ?? "压缩中…") : (resultLabel || (globalThis.__dshTavernT?.("common.14a84866") ?? "压缩上下文")));
 			}
 

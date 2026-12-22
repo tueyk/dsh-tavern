@@ -37,7 +37,7 @@ import java.util.Locale;
 import java.util.TimeZone;
 
 /**
- * 云端存档原生页：解锁/创建 vault、查看存档列表、上传为新存档、用所选存档（云端或本机备份）恢复。
+ * 云端存档原生页：连接云端存档、查看存档列表、上传为新存档、用所选存档（云端或本机备份）恢复。
  * 页面退出不终止任务；重新进入按 SyncRunner 的静态状态恢复进度与等待确认。
  */
 public final class CloudArchiveActivity extends Activity {
@@ -45,7 +45,7 @@ public final class CloudArchiveActivity extends Activity {
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private boolean resumed;
-    private boolean unlocked;
+    private boolean connected;
 
     private LinearLayout authPanel, mainPanel, statusBox;
     private EditText serverUrlInput, tokenInput;
@@ -93,9 +93,9 @@ public final class CloudArchiveActivity extends Activity {
         lastSnapshot = snap;
         JSONObject last = snap.optJSONObject("lastResult");
         lastResultAt = last != null ? last.optLong("at", 0L) : 0L;
-        unlocked = new SyncSecretStore(this).load() != null;
-        if (unlocked) {
-            currentStatus = "已解锁。点「查看存档列表」查看可恢复的存档。";
+        connected = new SyncLocalConfig(this).load() != null;
+        if (connected) {
+            currentStatus = "已连接。点「查看存档列表」查看可恢复的存档。";
             showMain();
             if (!snap.optBoolean("running", false)) submitList();
         } else {
@@ -340,7 +340,7 @@ public final class CloudArchiveActivity extends Activity {
         mainPanel.addView(uploadButton, matchWrap(10));
         refreshButton = secondaryButton("查看存档列表");
         refreshButton.setOnClickListener(v -> {
-            if (unlocked && !SyncRunner.isRunning()) {
+            if (connected && !SyncRunner.isRunning()) {
                 currentStatus = "正在刷新存档列表…";
                 submitList();
             }
@@ -401,8 +401,8 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private void clearStoredLogin() {
-        new SyncSecretStore(this).clear();
-        unlocked = false;
+        new SyncLocalConfig(this).clear();
+        connected = false;
         listData = null;
         selectedKind = null;
         selectedId = null;
@@ -439,7 +439,7 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private void submitList() {
-        if (!unlocked || SyncRunner.isRunning()) return;
+        if (!connected || SyncRunner.isRunning()) return;
         try {
             JSONObject request = new JSONObject();
             request.put("op", "list");
@@ -496,10 +496,10 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private void onUploadClick() {
-        if (!unlocked || SyncRunner.isRunning()) return;
+        if (!connected || SyncRunner.isRunning()) return;
         if (busyWithTavernOrUpdate()) return;
         if (isTavernRunning()) {
-            showConfirm("先停止酒馆", "上传前会先停止酒馆，完成后不会自动启动。继续上传吗？",
+            showConfirm("先停止酒馆", "上传前会先停止酒馆，完成后会自动重新启动。继续上传吗？",
                     "停止并上传", () -> submitUpload(true), null);
         } else {
             submitUpload(false);
@@ -520,7 +520,7 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private void onRestoreClick() {
-        if (!unlocked || SyncRunner.isRunning()) return;
+        if (!connected || SyncRunner.isRunning()) return;
         if (selectedKind == null || selectedId == null) {
             showInfo("未选择存档", "请先点「查看存档列表」，再选择要恢复的存档。");
             return;
@@ -530,7 +530,7 @@ public final class CloudArchiveActivity extends Activity {
         StringBuilder message = new StringBuilder();
         message.append("将用所选存档恢复：").append(targetLabel).append("\n\n");
         message.append("恢复会替换手机上的酒馆数据。恢复前会自动在手机上备份当前数据。");
-        if (isTavernRunning()) message.append("\n\n恢复前会先停止酒馆，完成后不会自动启动。");
+        if (isTavernRunning()) message.append("\n\n恢复前会先停止酒馆，完成后会自动重新启动。");
         message.append("\n\n继续恢复吗？");
         showConfirm("确认恢复", message.toString(), "恢复", () -> submitRestore(isTavernRunning()), null);
     }
@@ -582,10 +582,10 @@ public final class CloudArchiveActivity extends Activity {
     private void updateActionButtons(JSONObject snap) {
         boolean running = snap.optBoolean("running", false);
         authButton.setEnabled(!running);
-        uploadButton.setEnabled(unlocked && !running);
-        refreshButton.setEnabled(unlocked && !running);
-        restoreButton.setEnabled(unlocked && !running && selectedKind != null && selectedId != null);
-        relockButton.setEnabled(unlocked && !running);
+        uploadButton.setEnabled(connected && !running);
+        refreshButton.setEnabled(connected && !running);
+        restoreButton.setEnabled(connected && !running && selectedKind != null && selectedId != null);
+        relockButton.setEnabled(connected && !running);
         if (running) {
             boolean allow = snap.optBoolean("cancelAllowed", true);
             cancelButton.setVisibility(View.VISIBLE);
@@ -663,7 +663,6 @@ public final class CloudArchiveActivity extends Activity {
         if ("manifest".equals(phaseName)) return "保存存档";
         if ("apply".equals(phaseName)) return "恢复手机数据";
         if ("setup".equals(op)) return "创建云端存档";
-        if ("unlock".equals(op)) return "解锁云端存档";
         if ("list".equals(op)) return "查看存档列表";
         if ("upload".equals(op)) return "准备上传…";
         if ("restore".equals(op)) return "准备恢复…";
@@ -678,14 +677,14 @@ public final class CloudArchiveActivity extends Activity {
         String code = error != null ? error.optString("code", "") : "";
         String message = error != null ? error.optString("message", "同步操作失败") : "";
 
-        if ("setup".equals(op) || "unlock".equals(op)) {
+        if ("setup".equals(op)) {
             if (ok) {
                 String status = data != null ? data.optString("status", "") : "";
                 if ("cancelled".equals(status)) {
                     authStatus.setText("已取消。");
                     return;
                 }
-                unlocked = true;
+                connected = true;
                 clearAuthFields();
                 authStatus.setText("");
                 currentStatus = "已连接。正在刷新存档列表…";
@@ -693,8 +692,8 @@ public final class CloudArchiveActivity extends Activity {
                 pendingRefresh = true;
                 maybeRefreshAfterResult();
             } else {
-                unlocked = false;
-                if ("SECRET_STORE_FAILED".equals(code)) {
+                connected = false;
+                if ("CONFIG_SAVE_FAILED".equals(code)) {
                     authStatus.setText("已连接，但无法保存登录信息。请重新进入。");
                 } else {
                     authStatus.setText(message);
@@ -768,7 +767,7 @@ public final class CloudArchiveActivity extends Activity {
     }
 
     private void maybeRefreshAfterResult() {
-        if (!pendingRefresh || !unlocked) return;
+        if (!pendingRefresh || !connected) return;
         if (SyncRunner.isRunning()) return;
         pendingRefresh = false;
         submitList();

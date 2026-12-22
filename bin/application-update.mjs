@@ -313,6 +313,7 @@ export async function updateApplication(options = { host: RUNTIME_HOST, statusFi
           ...(options.targetCommit ? { DSH_TAVERN_TARGET_COMMIT: options.targetCommit } : {}),
           ...(options.source ? { DSH_TAVERN_UPDATE_SOURCE: options.source } : {}),
           ...(options.offlineArchive ? { DSH_TAVERN_OFFLINE_ARCHIVE: options.offlineArchive } : {}),
+          DSH_TAVERN_RELEASE_CHANNEL: process.env.DSH_TAVERN_RELEASE_CHANNEL === 'test' ? 'test' : 'main',
           ...(reportToUi ? { DSH_TAVERN_NO_OPEN: '1' } : {}),
         },
         stdio: captureOutput ? [reportToUi ? 'ignore' : 'inherit', 'pipe', 'pipe'] : 'inherit',
@@ -522,7 +523,7 @@ export function resolveUpdateProgram(host, platform = process.platform, sourceRo
     if (command === '') {
       const hostPrefix = host === 'desktop' ? "$env:DSH_TAVERN_HOST='desktop'; " : ''
       throw new Error(
-        `找不到 Windows PowerShell 或 PowerShell 7。请在当前 PowerShell 中运行：${hostPrefix}irm https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/install.ps1 | iex`,
+        `找不到 Windows PowerShell 或 PowerShell 7。请在当前 PowerShell 中运行：${hostPrefix}irm https://cdn.jsdelivr.net/gh/tueyk/dsh-tavern@runtime-archive-${process.env.DSH_TAVERN_RELEASE_CHANNEL === 'test' ? 'test' : 'main'}/install.ps1 | iex`,
       )
     }
     return { script, command, args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script] }

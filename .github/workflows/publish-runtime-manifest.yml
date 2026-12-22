@@ -2,7 +2,7 @@ name: Publish runtime manifest
 
 on:
   push:
-    branches: [main]
+    branches: [main, test]
     paths-ignore:
       - dsh-tavern-runtime.json
       - android/native/latest.json
@@ -46,7 +46,8 @@ jobs:
       - name: Build immutable runtime manifest
         shell: bash
         run: |
-          node .github/scripts/write-runtime-manifest.mjs "$(git rev-parse HEAD)" "${{ github.run_number }}"
+          # 自维护 fork 的历史发布序号已到 2325；基数加本仓库工作流的全局 run_number，保证只增不减。
+          node .github/scripts/write-runtime-manifest.mjs "$(git rev-parse HEAD)" "$((2325 + ${{ github.run_number }}))"
           if [[ "$GITHUB_REF_NAME" == main ]]; then
             node --experimental-vm-modules .github/scripts/check-runtime-imports.mjs
           fi
@@ -161,7 +162,7 @@ jobs:
 
   publish-dist-pointer:
     needs: publish
-    if: needs.publish.outputs.published == 'true' && github.ref_name == 'main'
+    if: needs.publish.outputs.published == 'true' && github.ref_name == 'main' && vars.DSH_TAVERN_PUBLISH_DIST_POINTER == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

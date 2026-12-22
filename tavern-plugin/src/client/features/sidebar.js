@@ -622,6 +622,7 @@
             const cancelUpdate = () => updater.current?.cancel();
             const restartUpdate = () => updater.current?.restart();
             const changeUpdateSource = (source) => updater.current?.setSource?.(source);
+            const changeUpdateChannel = (channel) => updater.current?.setChannel?.(channel);
             const offlineUpdateInputRef = React.useRef(null);
             const [offlineUpdateBusy, setOfflineUpdateBusy] = React.useState(false);
             const [offlineUpdateReview, setOfflineUpdateReview] = React.useState(null);
@@ -2366,9 +2367,22 @@
 				h("option", { value: "github" }, (globalThis.__dshTavernT?.("sidebar.updateSourceGithub") ?? "仅 GitHub 直连（不走 CDN）")),
 				h("option", { value: "cdn" }, (globalThis.__dshTavernT?.("sidebar.updateSourceCdn") ?? "CDN 加速"))
 			);
+			const updateChannelValue = updateStatus.releaseChannel === "test" ? "test" : "main";
+			const updateChannelSelect = h("select", {
+				className: "dsh-tavern-update-source",
+				"aria-label": "更新通道",
+				title: "更新通道",
+				value: updateChannelValue,
+				disabled: checkingOrRunning || offlineUpdateBusy || awaitingDesktopRestart || updateStatus.phase === "restart-required" || updateStatus.phase === "installed-restart-required",
+				onChange: function (event) { void changeUpdateChannel(event.target.value); }
+			},
+				h("option", { value: "main" }, "稳定版（main）"),
+				h("option", { value: "test" }, "测试版（test）")
+			);
 			const updateActions = updateStatus.phase === "update-available" || updateStatus.phase === "repair-required"
 				? h("div", { className: "dsh-tavern-update-actions" },
 					updateSourceSelect,
+					updateChannelSelect,
 					h("button", { className: "dsh-tavern-update-button", onClick: checkUpdate }, (globalThis.__dshTavernT?.("common.a6df3858") ?? "检查更新")),
 					offlineImportButton,
 					h("button", { className: "dsh-tavern-update-button primary", onClick: performUpdate }, updateStatus.phase === "repair-required" ? (globalThis.__dshTavernT?.("sidebar.83e57eee") ?? "修复安装") : (globalThis.__dshTavernT?.("sidebar.08803ecc") ?? "进行更新")))
@@ -2378,6 +2392,7 @@
 						cancelSupported ? h("button", { className: "dsh-tavern-update-button", disabled: updateStatus.phase === "cancelling", onClick: cancelUpdate }, updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (globalThis.__dshTavernT?.("sidebar.d00d1d7d") ?? "取消更新")) : null)
 				: h("div", { className: "dsh-tavern-update-actions" },
 					updateSourceSelect,
+					updateChannelSelect,
 					h("button", { className: "dsh-tavern-update-button", disabled: checkingOrRunning || offlineUpdateBusy || awaitingDesktopRestart || updateStatus.phase === "restart-required" || updateStatus.phase === "installed-restart-required", onClick: checkUpdate }, offlineUpdateBusy ? "校验离线安装包…" : awaitingDesktopRestart ? (globalThis.__dshTavernT?.("sidebar.363d6b9d") ?? "请重启 Desktop") : updateStatus.phase === "checking" ? (globalThis.__dshTavernT?.("common.481ee2d4") ?? "正在检查…") : (updateStatus.phase === "running" ? (globalThis.__dshTavernT?.("common.30ea1651") ?? "正在更新…") : (updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (updateStatus.phase === "blocked" ? (globalThis.__dshTavernT?.("sidebar.12950857") ?? "等待安全停止") : (updateStatus.phase === "installed-restart-required" ? (globalThis.__dshTavernT?.("sidebar.f6c8c46b") ?? "请手动重启") : (updateStatus.phase === "restart-required" ? (globalThis.__dshTavernT?.("sidebar.a29a2f7d") ?? "重启 Desktop 后可用") : (upToDateQuiet ? (globalThis.__dshTavernT?.("sidebar.97568d7a") ?? "✓ 已是最新") : (globalThis.__dshTavernT?.("common.a6df3858") ?? "检查更新")))))))),
 					offlineImportButton,
 					cancelSupported ? h("button", { className: "dsh-tavern-update-button", disabled: updateStatus.phase === "cancelling", onClick: cancelUpdate }, updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (globalThis.__dshTavernT?.("sidebar.d00d1d7d") ?? "取消更新")) : null);

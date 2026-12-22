@@ -14,7 +14,7 @@
 #   EXPECT_SIGNER      发布证书 SHA-256（默认取 latest.json 的 signer；换了签名已安装的用户就无法覆盖升级）
 #   OUT                产物目录（默认 output/native-proto/release-<versionName>）
 #   SIGNING_DIR        发布密钥目录（默认 ~/.config/dsh-tavern-android，含 release.jks、release.pass）
-#   GH_REPO            默认 flizzywine/dsh-tavern
+#   GH_REPO            默认 tueyk/dsh-tavern
 #   HOST_NODE、PNPM_CJS 打包机的 node 与 pnpm.cjs（隔离安装不经过本机的 pnpm 包装脚本，它在隔离 HOME 下会失败）
 set -euo pipefail
 die() { echo "release.sh: $*" >&2; exit 1; }
@@ -26,7 +26,7 @@ CODE=$1; NAME=$2; TAG=$3
 [[ $CODE =~ ^[0-9]+$ ]] || die "versionCode 必须是整数：$CODE"
 [[ $NAME =~ ^[0-9A-Za-z.+-]+$ ]] || die "versionName 含不支持的字符：$NAME"
 
-GH_REPO=${GH_REPO:-flizzywine/dsh-tavern}
+GH_REPO=${GH_REPO:-tueyk/dsh-tavern}
 P=$REPO/output/native-proto
 OUT=${OUT:-$P/release-$NAME}
 BUILD_WORK=""

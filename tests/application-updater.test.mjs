@@ -774,3 +774,38 @@ test('setUpdateSource persists preference, github mode skips CDN and forwards --
   assert.equal(spawnedArgs[spawnedArgs.indexOf('--source') + 1], 'github')
   assert.equal(spawnedEnv.DSH_TAVERN_UPDATE_SOURCE, 'github')
 })
+
+test('setUpdateChannel persists main/test beside updateSource, rechecks, and forwards the channel to the installer', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-tavern-update-channel-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const dataRoot = path.join(root, 'data')
+  const latestCommit = 'b'.repeat(40)
+  const manifest = { ...publication(latestCommit), releaseSequence: 999 }
+  let spawnedArgs = null
+  let spawnedEnv = null
+  let fetches = 0
+  const updater = createApplicationUpdater({
+    dataRoot, sourceRoot: root, dshHome: root, runtimeHost: 'cli', ...verifiedUpdate,
+    fetchGithubManifest: async () => { fetches += 1; return manifest },
+    spawnProcess(_cmd, args, options) {
+      spawnedArgs = args
+      spawnedEnv = options.env
+      const child = new EventEmitter()
+      child.unref = () => {}
+      queueMicrotask(() => child.emit('spawn'))
+      return child
+    },
+  })
+  assert.equal((await updater.status()).releaseChannel, 'main')
+  await updater.setUpdateSource('github')
+  const checked = await updater.setUpdateChannel('test')
+  assert.equal(checked.releaseChannel, 'test')
+  assert.equal(checked.phase, 'update-available')
+  assert.equal(fetches, 1, '切换通道后立即按新通道重新检查')
+  const saved = JSON.parse(await readFile(path.join(dataRoot, 'update-config.json'), 'utf8'))
+  assert.deepEqual(saved, { updateSource: 'github', releaseChannel: 'test' })
+  await updater.start()
+  assert.equal(spawnedEnv.DSH_TAVERN_RELEASE_CHANNEL, 'test')
+  assert.equal(spawnedArgs.includes('--source'), true)
+  await assert.rejects(updater.setUpdateChannel('nightly'), /不支持的更新通道/)
+})
