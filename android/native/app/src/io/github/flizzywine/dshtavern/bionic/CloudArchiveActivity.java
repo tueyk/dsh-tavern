@@ -499,7 +499,7 @@ public final class CloudArchiveActivity extends Activity {
         if (!connected || SyncRunner.isRunning()) return;
         if (busyWithTavernOrUpdate()) return;
         if (isTavernRunning()) {
-            showConfirm("先停止酒馆", "上传前会先停止酒馆，完成后不会自动启动。继续上传吗？",
+            showConfirm("先停止酒馆", "上传前会先停止酒馆，完成后会自动重新启动。继续上传吗？",
                     "停止并上传", () -> submitUpload(true), null);
         } else {
             submitUpload(false);
@@ -530,7 +530,7 @@ public final class CloudArchiveActivity extends Activity {
         StringBuilder message = new StringBuilder();
         message.append("将用所选存档恢复：").append(targetLabel).append("\n\n");
         message.append("恢复会替换手机上的酒馆数据。恢复前会自动在手机上备份当前数据。");
-        if (isTavernRunning()) message.append("\n\n恢复前会先停止酒馆，完成后不会自动启动。");
+        if (isTavernRunning()) message.append("\n\n恢复前会先停止酒馆，完成后会自动重新启动。");
         message.append("\n\n继续恢复吗？");
         showConfirm("确认恢复", message.toString(), "恢复", () -> submitRestore(isTavernRunning()), null);
     }
