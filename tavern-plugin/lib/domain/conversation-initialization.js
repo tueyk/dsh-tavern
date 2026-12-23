@@ -324,6 +324,24 @@ export function createConversationInitialization(options) {
 
   function openingId(chat) { return nativeOpeningMessageId(chat.id) }
 
+  function openingMessageIndex(events, chat, text, recovering) {
+    const messageId = openingId(chat)
+    let messageIndex = events.findIndex(event => event.type === 'assistant/message' && event.data?.message?.id === messageId)
+    if (messageIndex < 0 && recovering) {
+      // Old versions used random UUIDs. Recognize only the exact standalone
+      // opening envelope; never infer ownership from ordinary conversation text.
+      messageIndex = events.findIndex((event, index) => {
+        const message = event.data?.message
+        return event.type === 'assistant/message' && event.data.turn === 1 && event.data.step === 1
+          && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(str(message?.id)) && message.role === 'assistant'
+          && message.source?.kind === 'model' && message.content?.length === 1 && message.content[0].type === 'text' && message.content[0].text === text
+          && events[index + 1]?.type === 'step/end' && events[index + 1]?.data.turn === 1
+          && events[index + 2]?.type === 'turn/end' && events[index + 2]?.data.turn === 1
+      })
+    }
+    return messageIndex
+  }
+
   function appendOpeningEvents(session, chat, text, recovering, agent) {
     // DSH adds a seed boundary on restore; it is not part of the opening turn.
     const openingEvents = () => sessionEvents(session).filter(event => event.type !== 'session/end-seed')
@@ -351,19 +369,7 @@ export function createConversationInitialization(options) {
       ['step/end', { turn: 1, step: 1 }],
       ['turn/end', { turn: 1, reason: { kind: 'completed' } }]
     ]
-    let messageIndex = events.findIndex(event => event.type === 'assistant/message' && event.data?.message?.id === messageId)
-    if (messageIndex < 0 && recovering) {
-      // Old versions used random UUIDs. Recognize only the exact standalone
-      // opening envelope; never infer ownership from ordinary conversation text.
-      messageIndex = events.findIndex((event, index) => {
-        const message = event.data?.message
-        return event.type === 'assistant/message' && event.data.turn === 1 && event.data.step === 1
-          && /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(str(message?.id)) && message.role === 'assistant'
-          && message.source?.kind === 'model' && message.content?.length === 1 && message.content[0].type === 'text' && message.content[0].text === text
-          && events[index + 1]?.type === 'step/end' && events[index + 1]?.data.turn === 1
-          && events[index + 2]?.type === 'turn/end' && events[index + 2]?.data.turn === 1
-      })
-    }
+    const messageIndex = openingMessageIndex(events, chat, text, recovering)
     const start = messageIndex >= 0 ? messageIndex : events.length
     for (let index = 0; index < stages.length; index++) {
       const [type, data, intent] = stages[index]
@@ -378,9 +384,25 @@ export function createConversationInitialization(options) {
   }
 
   async function appendNativeOpening(sessionId, chat, card, readyTarget, recovering = false) {
-    if (chat.nativeOpeningAppended === true) return
-    const text = openingText(chat, card)
-    const target = readyTarget || await native.wait(sessionId)
+    let text = null
+    let target = readyTarget
+    if (chat.nativeOpeningAppended === true) {
+      if (!recovering) return
+      // Cloud restore can carry the chat's nativeOpeningAppended marker without
+      // the DSH session's opening event. Trusting the marker alone leaves the
+      // restored session blank in DSH, which renders the landing hero instead of
+      // the story view. Re-prove the event exists before skipping the repair.
+      target ??= await native.wait(sessionId)
+      const events = sessionEvents(target.session).filter(event => event.type !== 'session/end-seed')
+      const messageId = openingId(chat)
+      if (events.some(event => event.type === 'assistant/message' && event.data?.message?.id === messageId)) return
+      text = openingText(chat, card)
+      if (text === '') return
+      if (openingMessageIndex(events, chat, text, true) >= 0) return
+      logger.warn('dsh-tavern: 恢复会话缺少原生开场白，补写开场事件', { sessionId })
+    }
+    if (text === null) text = openingText(chat, card)
+    target ??= await native.wait(sessionId)
     if (groupOfMode(chat.mode) === 'play' && chat.requestMode !== 'sillytavern') {
       const prefix = await trace.stage('nativeSnapshot', () => snapshots.ensure(chat, card))
       await trace.stage('nativePrefix', () => native.ensurePrefix(target.session, prefix, Number(chat.cardContextRevision) || 0))
