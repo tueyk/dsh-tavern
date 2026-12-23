@@ -123,7 +123,7 @@ async function* pluginZipChunks(response, expectedSize) {
 
 // 有 Release 用最新 Release，否则用默认分支；地址里写了分支或标签就用它。
 // 下载走 codeload.github.com：它不占 GitHub API 的每小时配额，本体 install.sh 也用它。
-// api.github.com 只用来问「最新 Release 是哪个」，问答失败只是退回默认分支，不中断安装。
+// api.github.com 只用来问「最新 Release 是哪个」和固定分支/标签的提交号；问答失败只是退回默认分支或不记录提交，不中断安装。
 async function githubArchive(source, { fetchImpl, timeoutMs, file }) {
   const api = `https://api.github.com/repos/${source.owner}/${source.repo}`
   const archive = `https://codeload.github.com/${source.owner}/${source.repo}/zip`
@@ -141,6 +141,8 @@ async function githubArchive(source, { fetchImpl, timeoutMs, file }) {
       warning = 'Release 信息暂不可用（' + error.message + '），已改用默认分支'
     }
   }
+  // 固定分支/标签：安装器已查到对应提交时按提交号下载，保证落盘内容与记录一致。
+  if (source.commit) ref = source.commit
   // ref 可能是标签也可能是分支（地址里写的是 …/tree/<名>），codeload 的裸 ref 两种都能解析；
   // 写成 refs/tags/ 会把分支名判死（/zip/refs/tags/main → 404）。
   const archiveUrl = archive + (ref ? '/' + encodeURIComponent(ref) : '/HEAD')
@@ -166,7 +168,7 @@ async function githubArchive(source, { fetchImpl, timeoutMs, file }) {
         throw error
       }) }
       : { files: readZipEntries(bytes, { label: '插件 ZIP', fail, ...PLUGIN_ZIP_LIMITS }) }
-    return { ...content, ref: ref || 'HEAD', label, warning }
+    return { ...content, ref: ref || 'HEAD', label, warning, ...(source.commit ? { commit: source.commit } : {}) }
   } catch (error) {
     // 换线路时也要把「为什么没装成 Release」带上，不然回退成功后解释就没了。
     if (warning) error.warning = warning
@@ -182,7 +184,7 @@ async function githubArchive(source, { fetchImpl, timeoutMs, file }) {
 async function jsdelivrArchive(source, { fetchImpl, timeoutMs }) {
   const repo = source.owner + '/' + source.repo
   const requested = source.ref || 'HEAD'
-  const commit = source.ref ? null : await defaultBranchCommit(source, fetchImpl, timeoutMs)
+  const commit = source.ref ? (source.commit || null) : await defaultBranchCommit(source, fetchImpl, timeoutMs)
   return withDeadline(async signal => {
     // 分支名可能含有 '/'，编码后仍指向同一个分支。
     const list = ref => fetchOk(fetchImpl, `${JSDELIVR_API}/${repo}@${encodeURIComponent(ref)}?structure=flat`, 'application/json', signal, 'jsDelivr')
@@ -220,12 +222,12 @@ async function jsdelivrArchive(source, { fetchImpl, timeoutMs }) {
       }
     }
     await Promise.all(Array.from({ length: Math.min(JSDELIVR_CONCURRENCY, wanted.length) }, worker))
-    return { files, ref: specifier, label: 'jsDelivr ' + specifier }
+    return { files, ref: specifier, label: 'jsDelivr ' + specifier, ...(source.commit && specifier === source.commit ? { commit: source.commit } : {}) }
   }, timeoutMs, '从 jsDelivr 下载插件超时（文件一直没下载完）', { timeout: true })
 }
 
 /**
- * 下载 GitHub 上的插件源码，返回 { files, ref, label, warning }（files 是 路径 → 字节）。
+ * 下载 GitHub 上的插件源码，返回 { files, ref, label, warning, commit? }（files 是 路径 → 字节；commit 只在按提交号下载时记录）。
  * 优先 GitHub 官方通道；只有连不上 / 超时这种「线路不通」才换 jsDelivr，
  * 仓库不存在之类的 404 原样报错，换线路也救不回来。
  */
@@ -378,6 +380,8 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
   const time = () => { const value = now(); return value instanceof Date ? value.getTime() : Number(value) }
   // Settings asks on every open; one call per repository every few minutes is enough for GitHub's rate limit.
   const releases = new Map()
+  // 固定分支/标签的最新提交；与 Release 共用同样的 5 分钟缓存和手动重查规则。
+  const commits = new Map()
   const checkedReleasePackages = new WeakMap()
 
   async function latestRelease(source) {
@@ -394,6 +398,31 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
       value = { status: 'release', tag: String(release?.tag_name || ''), assets: Array.isArray(release?.assets) ? release.assets : [] }
     }
     if (value.status !== 'error') releases.set(key, { at: time(), value })
+    return value
+  }
+
+  // 查询固定 ref 指向的提交；分支名中的斜杠保留为路径分隔符。
+  async function latestCommit(source, ref, { fresh = false } = {}) {
+    const key = source.owner + '/' + source.repo + '#' + ref
+    const cached = commits.get(key)
+    if (!fresh && cached && time() - cached.at < RELEASE_TTL) return cached.value
+    let value
+    try {
+      const refPath = ref.split('/').map(encodeURIComponent).join('/')
+      const response = await fetchOk(fetchImpl, `https://api.github.com/repos/${source.owner}/${source.repo}/commits/${refPath}`, 'application/vnd.github+json', AbortSignal.timeout(5000))
+      if (response.status === 404) value = { status: 'missing' }
+      else if (response.status === 403 || response.status === 429) value = { status: 'error', reason: 'GitHub 访问次数受限，暂时读不到最新提交' }
+      else if (!response.ok) value = { status: 'error', reason: '读取分支或标签的最新提交失败（HTTP ' + response.status + '）' }
+      else {
+        let data
+        try { data = await response.json() } catch { data = null }
+        const sha = /^[a-f0-9]{40}$/i.test(data?.sha) ? data.sha.toLowerCase() : ''
+        value = sha ? { status: 'ok', sha } : { status: 'error', reason: 'GitHub 返回的最新提交无法识别' }
+      }
+    } catch (error) {
+      value = { status: 'error', reason: String(error?.message || error), network: error?.network === true || error?.timeout === true }
+    }
+    if (value.status !== 'error') commits.set(key, { at: time(), value })
     return value
   }
 
@@ -542,8 +571,15 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
   }
 
   async function installGithub(source) {
+    // 固定分支/标签先解析到具体提交，再按提交号下载；查询失败照旧按 ref 下载，只是不记录提交基线。
+    let commit
+    if (source.ref) {
+      const latest = await latestCommit(source, source.ref, { fresh: true })
+      if (latest.status === 'ok') commit = latest.sha
+    }
+    const pinned = commit ? { ...source, commit } : source
     return temporaryArchive(async file => {
-      const downloaded = await downloadGithubPlugin(source, { fetchImpl, timeoutMs: archiveTimeoutMs, file })
+      const downloaded = await downloadGithubPlugin(pinned, { fetchImpl, timeoutMs: archiveTimeoutMs, file })
       let archive = downloaded.archive
       try {
         try {
@@ -556,6 +592,7 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
         return await place(archive, {
           kind: 'github', repo: source.owner + '/' + source.repo, ref: source.ref,
           resolved: downloaded.label, warning: downloaded.warning,
+          ...(downloaded.commit ? { commit: downloaded.commit } : {}),
         }, source.repo)
       } finally { await archive?.close?.() }
     })
@@ -602,12 +639,13 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
       }))
     },
     /**
-     * Compare the installed version with the upstream Release. Pinned GitHub refs keep their
-     * existing update action. Built-in packages also validate the release asset and compatibility.
+     * Compare the installed version with the upstream Release. GitHub installs pinned to a ref
+     * compare the recorded commit with the ref's latest commit; records without a commit keep
+     * the manual ref action. Built-in packages also validate the release asset and compatibility.
      */
     async checkUpdates({ fresh = false } = {}) {
       // 手动点「检查更新」时跳过缓存，确实去 GitHub 看一眼。
-      if (fresh) releases.clear()
+      if (fresh) { releases.clear(); commits.clear() }
       let folders = []
       try { folders = (await readdir(paths.plugins, { withFileTypes: true })).filter(item => item.isDirectory() && !item.name.startsWith('.')).map(item => item.name).sort() } catch {}
       const checked = await Promise.all(folders.map(async folder => {
@@ -627,9 +665,16 @@ export function createUserPluginInstaller({ dataRoot, fetchImpl = fetch, now = (
           }
         }
         if (!source.repo) return null
-        if (source.ref) return { folder, current, status: 'ref' }
         let parsed
         try { parsed = parseGithubSource(source.repo) } catch { return { folder, current, status: 'error', reason: '来源地址无法识别' } }
+        if (source.ref) {
+          const installed = typeof source.commit === 'string' && /^[a-f0-9]{40}$/i.test(source.commit) ? source.commit.toLowerCase() : null
+          if (!installed) return { folder, current, status: 'ref' }
+          const latest = await latestCommit(parsed, source.ref)
+          if (latest.status === 'missing') return { folder, current, status: 'error', reason: '找不到分支或标签 ' + source.ref }
+          if (latest.status === 'error') return { folder, current, status: 'error', reason: latest.reason }
+          return { folder, current, latest: latest.sha.slice(0, 7), commit: latest.sha, status: latest.sha === installed ? 'latest' : 'available' }
+        }
         try {
           const release = await latestRelease(parsed)
           if (release.status === 'none') return { folder, current, status: 'branch' }

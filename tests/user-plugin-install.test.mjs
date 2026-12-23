@@ -437,12 +437,94 @@ test('指定分支时跳过 Release 查询；没有 Release 时正常安装不�
     return { ok: true, status: 200, arrayBuffer: async () => hello() }
   })
   const explicit = await installer.installFromGithub('https://github.com/author/dsh-tavern-hello/tree/dev/x')
-  assert.deepEqual(calls, ['https://codeload.github.com/author/dsh-tavern-hello/zip/dev%2Fx'])
+  assert.deepEqual(calls, [
+    'https://api.github.com/repos/author/dsh-tavern-hello/commits/dev/x',
+    'https://codeload.github.com/author/dsh-tavern-hello/zip/dev%2Fx',
+  ])
   assert.equal('warning' in explicit, false)
+  const explicitSource = JSON.parse(await readFile(path.join(plugins, 'dsh-tavern-hello', '.tavern-source.json'), 'utf8'))
+  assert.equal('commit' in explicitSource, false, '提交号识别不了时仍按分支安装，不伪造提交记录')
   const installed = await installer.installFromGithub('author/dsh-tavern-hello')
   assert.equal('warning' in installed, false)
   const source = JSON.parse(await readFile(path.join(plugins, 'dsh-tavern-hello', '.tavern-source.json'), 'utf8'))
   assert.equal('warning' in source, false)
+})
+
+test('固定分支记录提交：无新提交显示已是最新，有新提交才可更新，更新记录实际拉到的提交', async t => {
+  const first = '1'.repeat(40), second = '2'.repeat(40), third = '3'.repeat(40)
+  let remote = first
+  let version = '1.0.0'
+  let commitFailure = null
+  const commitCalls = []
+  const commitUrl = 'https://api.github.com/repos/author/dsh-tavern-hello/commits/dev/x'
+  const { installer, plugins } = await setup(t, async url => {
+    if (url === commitUrl) {
+      commitCalls.push(url)
+      if (commitFailure) return commitFailure()
+      return Response.json({ sha: remote })
+    }
+    if (url === 'https://codeload.github.com/author/dsh-tavern-hello/zip/' + remote) return new Response(hello(version))
+    assert.fail('unexpected request: ' + url)
+  })
+  const installed = await installer.installFromGithub('https://github.com/author/dsh-tavern-hello/tree/dev/x')
+  assert.equal(installed.version, '1.0.0')
+  const dir = path.join(plugins, 'dsh-tavern-hello')
+  const source = () => readFile(path.join(dir, '.tavern-source.json'), 'utf8').then(JSON.parse)
+  assert.equal((await source()).commit, first)
+  assert.equal((await source()).ref, 'dev/x')
+  assert.equal(commitCalls.length, 1)
+
+  let [check] = await installer.checkUpdates()
+  assert.equal(check.status, 'latest')
+  assert.equal(check.latest, first.slice(0, 7))
+  assert.equal(commitCalls.length, 1, '安装后紧接着检查使用刚记下的提交缓存')
+
+  remote = second; version = '1.1.0'
+  ;[check] = await installer.checkUpdates({ fresh: true })
+  assert.equal(check.status, 'available')
+  assert.equal(check.latest, second.slice(0, 7))
+  assert.equal(check.commit, second)
+  assert.equal(commitCalls.length, 2)
+
+  remote = third; version = '1.2.0'
+  const updated = await installer.update('dsh-tavern-hello')
+  assert.equal(updated.version, '1.2.0')
+  assert.equal((await source()).commit, third, '手动更新要重新查 ref，不能沿用上次检查的提交')
+  assert.equal(commitCalls.length, 3)
+
+  ;[check] = await installer.checkUpdates()
+  assert.equal(check.status, 'latest')
+  assert.equal(check.latest, third.slice(0, 7))
+  assert.equal(commitCalls.length, 3)
+
+  commitFailure = () => new Response(null, { status: 403 })
+  ;[check] = await installer.checkUpdates({ fresh: true })
+  assert.equal(check.status, 'error')
+  assert.match(check.reason, /访问次数受限/)
+  assert.equal(commitCalls.length, 4)
+  ;[check] = await installer.checkUpdates()
+  assert.equal(check.status, 'error')
+  assert.equal(commitCalls.length, 5, '检查失败不进缓存，下次还会重查')
+})
+
+test('固定分支的提交查询失败不阻断安装，旧记录没有提交时仍可手动更新', async t => {
+  const calls = []
+  const { installer, plugins } = await setup(t, async url => {
+    calls.push(url)
+    if (url === 'https://api.github.com/repos/author/dsh-tavern-hello/commits/dev') return new Response(null, { status: 503 })
+    if (url === 'https://codeload.github.com/author/dsh-tavern-hello/zip/dev') return new Response(hello())
+    assert.fail('unexpected request: ' + url)
+  })
+  const installed = await installer.installFromGithub('https://github.com/author/dsh-tavern-hello/tree/dev')
+  assert.equal(installed.version, '1.0.0')
+  const source = JSON.parse(await readFile(path.join(plugins, 'dsh-tavern-hello', '.tavern-source.json'), 'utf8'))
+  assert.equal(source.ref, 'dev')
+  assert.equal('commit' in source, false)
+  const before = calls.length
+  const [check] = await installer.checkUpdates()
+  assert.equal(check.status, 'ref')
+  assert.equal(calls.length, before, '没有提交基线时不查提交，保持原来的手动更新入口')
+  assert.ok(!calls.some(url => url.includes('/releases/latest')), '固定分支不查 Release')
 })
 
 test('删除插件时，插件数据随文件夹一起进备份；更新不动插件数据', async t => {
@@ -575,12 +657,14 @@ test('提交尚未出现在 jsDelivr 时，可安装闭包完整的 HEAD 并报�
 })
 
 test('GitHub 可继续安装 CommonJS main 入口', async t => {
+  const sha = 'abcdef0123456789'.repeat(2) + 'abcdef01'
   const zip = pluginZip({
     'package.json': { name: 'dsh-tavern-hello', version: '1.0.0', type: 'commonjs', main: './index.js' },
     'index.js': 'module.exports = { apply() {} }; return;',
   })
   const { installer } = await setup(t, async url => {
-    assert.equal(url, 'https://codeload.github.com/' + pluginRepo + '/zip/v1.0.0')
+    if (url === 'https://api.github.com/repos/' + pluginRepo + '/commits/v1.0.0') return Response.json({ sha })
+    assert.equal(url, 'https://codeload.github.com/' + pluginRepo + '/zip/' + sha)
     return new Response(zip)
   })
   const result = await installer.installFromGithub('https://github.com/' + pluginRepo + '/tree/v1.0.0')
@@ -711,8 +795,9 @@ test('jsDelivr 只取插件需要的文件：.github、缓存目录都不落地�
   const entries = (await readdir(path.join(plugins, 'dsh-tavern-hello'))).sort()
   assert.deepEqual(entries, ['.tavern-source.json', 'README.md', 'index.mjs', 'package.json'])
   assert.ok(calls.includes('https://data.jsdelivr.com/v1/packages/gh/author/dsh-tavern-hello@dev%2Fx?structure=flat'))
-  // 指定分支时不问 Release，直接换线路下载。
-  assert.ok(!calls.some(url => url.startsWith('https://api.github.com/')))
+  // 指定分支时不问 Release；提交查询失败也直接换线路按分支下载。
+  assert.ok(!calls.some(url => url.endsWith('/releases/latest')))
+  assert.ok(calls.includes('https://api.github.com/repos/author/dsh-tavern-hello/commits/dev/x'))
 })
 
 test('两条线路都不通时说清两边原因，并留 ZIP 上传的办法；仓库 404 不会去试备用线路', async t => {
