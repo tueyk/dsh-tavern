@@ -10,6 +10,7 @@ import { EventEmitter, once } from 'node:events'
 import test, { beforeEach, afterEach, mock } from 'node:test'
 
 import { createApplicationUpdater as createUpdater } from '../tavern-plugin/lib/application-updater.js'
+import { DEV_RUNTIME_MARKER_FILE } from '../bin/dev-runtime-marker.mjs'
 
 // Never let fixtures accidentally consume a real release. Local HTTP fixtures
 // still exercise the production fetch path; every other request fails the test,
@@ -67,6 +68,41 @@ test('Next 插件分发将更新交给宿主，忽略同一数据目录的旧更
   assert.deepEqual(await updater.check(), status)
   await assert.rejects(updater.start(), /酒馆启动器/)
   await assert.rejects(updater.cancel(), /DSH NEXT 插件管理/)
+})
+
+test('dev-sync 标记只提供正在运行的显示提交，不替换更新比较的安装基线', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'update-dev-runtime-'))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const sourceRoot = path.join(root, 'app'), dataRoot = path.join(root, 'data')
+  await mkdir(sourceRoot, { recursive: true })
+  await mkdir(dataRoot, { recursive: true })
+  const base = '1'.repeat(40), dev = '2'.repeat(40), newer = '3'.repeat(40)
+  const pkg = JSON.stringify({ version: '3.7.0' })
+  await writeFile(path.join(sourceRoot, 'package.json'), pkg)
+  await writeFile(path.join(sourceRoot, 'dsh-tavern-runtime.json'), JSON.stringify({
+    version: '3.7.0', revision: base, releaseSequence: 12,
+    files: [{ path: 'package.json', sha256: createHash('sha256').update(pkg).digest('hex'), size: Buffer.byteLength(pkg) }],
+  }))
+  await writeFile(path.join(sourceRoot, '.dsh-tavern-release.json'), JSON.stringify({ commit: base }))
+  await writeFile(path.join(sourceRoot, DEV_RUNTIME_MARKER_FILE), JSON.stringify({
+    commit: dev, dirty: true, basedOnRelease: base, syncedAt: '2026-12-24T00:00:00.000Z',
+  }))
+  const make = () => createApplicationUpdater({ dataRoot, sourceRoot, dshHome: dataRoot, runtimeHost: 'cli' })
+
+  let status = await make().status()
+  assert.equal(status.currentCommit, base)
+  assert.equal(status.runningCommit, undefined, 'a verified installed tree keeps its own identity')
+
+  await writeFile(path.join(sourceRoot, 'package.json'), JSON.stringify({ version: '3.7.0' }, null, 2))
+  status = await make().status()
+  assert.equal(status.currentCommit, base, 'update comparison still uses the installed release commit')
+  assert.equal(status.runningCommit, dev)
+  assert.equal(status.runningDirty, true)
+
+  await writeFile(path.join(sourceRoot, '.dsh-tavern-release.json'), JSON.stringify({ commit: newer }))
+  status = await make().status()
+  assert.equal(status.currentCommit, newer)
+  assert.equal(status.runningCommit, undefined, 'a marker from an older release baseline is ignored')
 })
 
 test('桌面安装完成只在旧运行时要求重启，重启后解除提示', async t => {

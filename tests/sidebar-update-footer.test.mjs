@@ -9,7 +9,8 @@ const clientSource = await readFile(new URL('../tavern-plugin/lib/client.js', im
 // 侧栏底部的版本行和「检查更新」不能等 getUpdateStatus 回来才出现：状态读到慢（后端忙、
 // 页面刚重载、切对话后重挂）时整行会先消失再出现，看起来就是按钮时有时无。
 async function mountSidebar(t, initialStatus = { phase: 'idle', host: 'cli', currentVersion: '3.2.0', currentCommit: 'a390af1c0ffee5' }, methodResponses = {}) {
-  const browser = await chromium.launch({ headless: true })
+  const executablePath = process.env.PLAYWRIGHT_EXECUTABLE_PATH
+  const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}) })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, locale: 'zh-CN' })
   page.setDefaultTimeout(5000)
@@ -104,6 +105,21 @@ test('更新状态还没回来时，版本行和「检查更新」已经在侧�
   assert.equal(methods.filter(method => method === 'getHostCompatibility').length, 1)
   assert.equal(await check.isVisible(), true)
   assert.equal(await check.isDisabled(), false)
+})
+
+test('侧栏与关于弹窗显示正在运行的提交，未提交改动带加号', async t => {
+  const status = {
+    phase: 'idle', host: 'cli', currentVersion: '3.7.0', currentCommit: '597811e'.padEnd(40, 'a'),
+    runningCommit: '0cb528a'.padEnd(40, 'b'), runningDirty: true,
+  }
+  const { page, releaseStatus } = await mountSidebar(t, status)
+  releaseStatus()
+  await page.waitForFunction(() => document.querySelector('.dsh-tavern-update-identity')?.textContent?.includes('0cb528a+'))
+  assert.equal(await page.locator('.dsh-tavern-update-identity').innerText(), 'DSH Tavern v3.7.0 · DSH 0.2.2-rc.5 · 0cb528a+')
+  await page.locator('.dsh-tavern-update-row .dsh-tavern-sidebar-about-link').click()
+  const dialog = page.getByRole('dialog', { name: '关于 DSH Tavern' })
+  await dialog.waitFor({ state: 'visible' })
+  assert.ok((await dialog.innerText()).includes('v3.7.0 · DSH 0.2.2-rc.5 · 0cb528a+'))
 })
 
 test('Next 插件分发在状态读回后移除酒馆的检查更新入口', async t => {

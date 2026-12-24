@@ -9,6 +9,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { createUpdateState } from '../../bin/update-state.mjs'
+import { DEV_RUNTIME_MARKER_FILE, normalizeDevRuntimeMarker } from '../../bin/dev-runtime-marker.mjs'
 import { recoverAbandonedInstallation } from '../../bin/installation-process.mjs'
 import { readInstallationReceipt } from '../../bin/installation-receipt.mjs'
 import { findStandaloneDesktopService } from '../../bin/desktop-update-preflight.mjs'
@@ -127,6 +128,24 @@ async function readRuntimeMetadata(sourceRoot) {
   }
 }
 
+async function readReleaseCommit(sourceRoot) {
+  try {
+    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
+    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
+    return /^[0-9a-f]{40}$/i.test(commit) ? commit.toLowerCase() : ''
+  } catch {
+    return ''
+  }
+}
+
+async function readDevRuntimeMarker(sourceRoot) {
+  try {
+    return normalizeDevRuntimeMarker(JSON.parse(await readFile(path.join(sourceRoot, DEV_RUNTIME_MARKER_FILE), 'utf8')))
+  } catch {
+    return null
+  }
+}
+
 async function readVerifiedRuntimeMetadata(sourceRoot) {
   const compared = await readRuntimeMetadata(sourceRoot)
   return compared?.matches ? compared : null
@@ -161,13 +180,8 @@ async function readRecordedCommit(sourceRoot, dshHome, comparedRuntime) {
     ? await readVerifiedRuntimeMetadata(sourceRoot)
     : comparedRuntime?.matches ? comparedRuntime : null
   if (runtimeMetadata) return runtimeMetadata.revision
-  try {
-    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
-    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
-    if (/^[0-9a-f]{40}$/i.test(commit)) return commit
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error
-  }
+  const releaseCommit = await readReleaseCommit(sourceRoot)
+  if (releaseCommit) return releaseCommit
   try {
     let gitRoot = path.join(sourceRoot, '.git')
     if ((await stat(gitRoot)).isFile()) {
@@ -392,9 +406,13 @@ export function createApplicationUpdater(options) {
     }
     const runtimeMetadata = await readRuntimeMetadata(sourceRoot)
     const verified = runtimeMetadata?.matches ? runtimeMetadata : null
+    const currentCommit = verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata)
+    const devRuntime = verified ? null : await readDevRuntimeMarker(sourceRoot)
+    const running = devRuntime && devRuntime.basedOnRelease === await readReleaseCommit(sourceRoot) ? devRuntime : null
     return {
       currentVersion: String(local?.version || '') || 'unknown',
-      currentCommit: verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata),
+      currentCommit,
+      ...(running ? { runningCommit: running.commit, runningDirty: running.dirty } : {}),
       ...(verified?.releaseSequence ? { currentReleaseSequence: verified.releaseSequence } : {}),
       // The manifest is published by a later commit, so a build installed before
       // its own publish carries the previous manifest. That sequence is still a

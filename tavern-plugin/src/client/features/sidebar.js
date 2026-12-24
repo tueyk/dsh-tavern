@@ -2371,7 +2371,10 @@
 						? (updateStatus.error || (globalThis.__dshTavernT?.("sidebar.45a48519") ?? "更新失败，请稍后重试。"))
 						: (globalThis.__dshTavernT?.("sidebar.b6664fa5") ?? "尚未检查更新");
 			const currentVersionLabel = updateStatus.currentVersion && updateStatus.currentVersion !== "unknown" ? "v" + updateStatus.currentVersion : (globalThis.__dshTavernT?.("common.63f7b91a") ?? "版本未知");
-			const currentCommitLabel = (updateStatus.currentCommit || "").slice(0, 7) || (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
+			const currentCodeCommit = updateStatus.runningCommit || updateStatus.currentCommit || "";
+			const currentCommitLabel = currentCodeCommit
+				? currentCodeCommit.slice(0, 7) + (updateStatus.runningCommit && updateStatus.runningDirty ? "+" : "")
+				: (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
 			const updateHostLabel = { desktop: (globalThis.__dshTavernT?.("sidebar.5565e4ed") ?? "Desktop 版"), next: (globalThis.__dshTavernT?.("sidebar.42082f75") ?? "Next 版"), android: (globalThis.__dshTavernT?.("sidebar.aaf53c01") ?? "Android 版") }[updateStatus.host] || (globalThis.__dshTavernT?.("sidebar.f0caff2b") ?? "命令行版");
 			// 状态还没回来就整块不画，会让版本行和「检查更新」在每次页面重载、切对话后先
 			// 消失再出现；读到慢（后端忙、请求超时前重试）时会缺好几秒。行留在原地，只把

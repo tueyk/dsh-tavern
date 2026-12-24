@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 import { execFileSync, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import installationLocation from './installation-location.cjs'
 import { resolveServiceWebUrl } from './service-lifecycle.mjs'
+import { DEV_RUNTIME_MARKER_FILE } from './dev-runtime-marker.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const RUNTIME_PATHS = ['bin', 'config', 'presets', 'patches', 'plugins', 'tavern-plugin', 'android/native/sync-engine', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh']
@@ -65,6 +66,35 @@ function copyAtomically(source, target) {
   const temporary = target + '.dev-sync-' + process.pid
   try {
     copyFileSync(source, temporary)
+    renameSync(temporary, target)
+  } finally {
+    if (existsSync(temporary)) unlinkSync(temporary)
+  }
+}
+
+function readReleaseCommit(app) {
+  try {
+    const commit = String(readJson(path.join(app, '.dsh-tavern-release.json'))?.commit || '').toLowerCase()
+    return /^[0-9a-f]{40}$/.test(commit) ? commit : ''
+  } catch {
+    return ''
+  }
+}
+
+function writeDevRuntimeMarker(app, source) {
+  const commit = git(source, ['rev-parse', 'HEAD']).toString('utf8').trim().toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('无法读取源码提交号')
+  const dirty = git(source, ['status', '--porcelain', '--untracked-files=all', '--', ...RUNTIME_PATHS]).toString('utf8').trim() !== ''
+  const marker = {
+    commit,
+    dirty,
+    basedOnRelease: readReleaseCommit(app),
+    syncedAt: new Date().toISOString(),
+  }
+  const target = path.join(app, DEV_RUNTIME_MARKER_FILE)
+  const temporary = target + '.dev-sync-' + process.pid
+  try {
+    writeFileSync(temporary, JSON.stringify(marker, null, 2) + '\n')
     renameSync(temporary, target)
   } finally {
     if (existsSync(temporary)) unlinkSync(temporary)
@@ -147,6 +177,11 @@ async function main() {
       if (port) launch('start')
       throw error
     }
+  }
+  try {
+    writeDevRuntimeMarker(app, source)
+  } catch (error) {
+    console.warn('未能写入本地运行提交标记：' + redact(error?.message || error))
   }
   launch('start')
 }

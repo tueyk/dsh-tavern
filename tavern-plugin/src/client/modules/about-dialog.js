@@ -157,7 +157,8 @@ function useTavernAboutVersion(enabled, versionLabel, rpcFn) {
         Promise.resolve(callRpc("getUpdateStatus")).then(function (status) {
             if (!active || !status) return;
             const ver = status.currentVersion && status.currentVersion !== "unknown" ? "v" + status.currentVersion : "";
-            const commit = (status.currentCommit || "").slice(0, 7);
+            const codeCommit = status.runningCommit || status.currentCommit || "";
+            const commit = codeCommit ? codeCommit.slice(0, 7) + (status.runningCommit && status.runningDirty ? "+" : "") : "";
             const hostMap = { desktop: "Desktop", next: "NEXT", android: "Android", cli: "CLI" };
             const host = hostMap[status.host] || "";
             setFetchedVersion({ ver, commit, host });
