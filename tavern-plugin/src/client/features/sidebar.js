@@ -2462,7 +2462,8 @@
 					h(packUi.Button, { disabled: offlineUpdateBusy, onClick: function () { setOfflineUpdateReview(null); } }, (globalThis.__dshTavernT?.("common.4d0b4688") ?? "取消"))
 				)
 			},
-				h("p", null, "当前版本：v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
+				h("p", null, (updateStatus.runningCommit ? "已安装基线：" : "当前版本：") + "v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
+				updateStatus.runningCommit ? h("p", null, "当前运行：" + currentVersionLabel + " · " + updateStatus.runningCommit.slice(0, 7) + (updateStatus.runningDirty ? "+" : "")) : null,
 				h("p", null, "离线安装包版本：v" + (offlineUpdateReview.inspection?.version || "未知") + " · " + ((offlineUpdateReview.inspection?.revision || "").slice(0, 7) || "未知")
 					+ "（" + (offlineUpdateReview.inspection?.relation === "downgrade" ? "降级" : offlineUpdateReview.inspection?.relation === "reinstall" ? "同版本修复重装" : "升级") + "）"),
 				offlineUpdateReview.inspection?.relation === "downgrade" ? h("p", { className: "dsh-tavern-update-status error", role: "alert" }, "注意：该离线安装包版本低于当前已安装版本，确认降级吗？") : null,

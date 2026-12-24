@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { installBundledTavernPlugins } from './bundled-tavern-plugins.mjs'
+import { writeDevRuntimeMarker } from './dev-runtime-marker.mjs'
 import installationLocation from './installation-location.cjs'
 import { resolveTavernDataRoot } from '../tavern-plugin/lib/domain/tavern-data.js'
 
@@ -20,6 +21,13 @@ function run(command, args, options) {
   const result = spawnSync(command, args, { windowsHide: true, encoding: 'utf8', ...options })
   if (result.error || result.status !== 0) throw new Error(result.error?.message || result.stderr || `${command} 退出码 ${result.status}`)
   return result.stdout || ''
+}
+
+function recordDevRuntimeMarker(target, sourceRoot) {
+  const commit = run('git', ['rev-parse', 'HEAD'], { cwd: sourceRoot }).trim().toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('无法读取源码提交号')
+  const dirty = run('git', ['status', '--porcelain', '--untracked-files=all', '--', ...PATHS], { cwd: sourceRoot }).trim() !== ''
+  writeDevRuntimeMarker(target, { commit, dirty })
 }
 
 export function syncDesktop({ sourceRoot = ROOT, home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), build = true, achievementsOnly = false } = {}) {
@@ -74,6 +82,11 @@ export function syncDesktop({ sourceRoot = ROOT, home = process.env.DSH_HOME || 
       throw new Error('成就插件同步失败：' + plugin.reason)
     }
     return { target, copied, medalPlugin: plugin.target }
+  }
+  try {
+    recordDevRuntimeMarker(target, sourceRoot)
+  } catch (error) {
+    console.warn('未能写入本地运行提交标记：' + String(error?.message || error))
   }
   return { target, copied }
 }
