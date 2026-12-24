@@ -4080,6 +4080,11 @@ html.dsh-tavern-hide-process [data-dsh-fork-session="play"] [data-chat-flow-kind
 .dsh-tavern-guide-status { padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 18px; }
 .dsh-tavern-guide-tag { display: inline-block; padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
 .dsh-tavern-guide-entry .dsh-tavern-guide-text { margin: 0; padding: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; line-height: 1.6; background: transparent; }
+.dsh-tavern-guide-body-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dsh-tavern-guide-body-summary { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; }
+.dsh-tavern-guide-body-toggle-button { flex: none; min-height: 28px; padding: 3px 10px; font-size: 12px; }
+.dsh-tavern-guide-entry .dsh-tavern-guide-body-row { margin-top: 2px; }
+.dsh-tavern-guide-edit-entry .dsh-tavern-guide-body-row { margin-top: 2px; }
 .dsh-tavern-guide-library-editing { display: grid; gap: 12px; }
 .dsh-tavern-guide-field-label { display: grid; gap: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .dsh-tavern-guide-field { box-sizing: border-box; width: 100%; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: 13px/1.5 inherit; }

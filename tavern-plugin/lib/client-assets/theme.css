@@ -746,6 +746,10 @@ textarea.fork-status-guide-input:focus { outline: none; border-color: color-mix(
 .fork-status-guide-entry-tools { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
 .fork-status-guide-entry-body strong { display: block; margin-bottom: 2px; font-weight: 600; overflow-wrap: anywhere; }
 .fork-status-guide-entry-body p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.fork-status-guide-body-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
+.fork-status-guide-body-summary { color: var(--fork-ink-3); }
+.fork-status-guide-body-toggle > button { flex: none; min-height: 24px; padding: 1px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
+.fork-status-guide-body-toggle > button:hover { background: var(--fork-hover); color: var(--fork-ink); }
 .fork-status-guide-edit { display: grid; gap: 6px; margin-top: 4px; }
 .dsh-tavern-guide-field { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--fork-hairline); border-radius: 7px; background: transparent; color: var(--fork-ink); font: var(--fork-fs-meta)/1.5 var(--fork-font-ui); }
 .dsh-tavern-guide-field:focus { outline: none; border-color: color-mix(in srgb, var(--fork-accent, #6b8afd) 60%, var(--fork-hairline)); }

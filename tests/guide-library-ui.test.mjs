@@ -36,6 +36,9 @@ function click(dom, element) {
 function button(root, text) {
   return [...root.querySelectorAll('button')].find(item => item.textContent.trim() === text)
 }
+function buttons(root, text) {
+  return [...root.querySelectorAll('button')].filter(item => item.textContent.trim() === text)
+}
 function flush() { return new Promise(resolve => setImmediate(resolve)) }
 
 async function mountComponent(t, componentName, props, rpc) {
@@ -85,15 +88,28 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   assert.match(doc.body.textContent, /人称方案/)
   assert.match(doc.body.textContent, /2 局共享/)
   assert.match(doc.body.textContent, /单选组：人称/)
+  assert.equal(doc.body.textContent.includes('正文采用第一人称。'), false, '方案展示默认折叠正文')
+  assert.match(doc.body.textContent, /正文已折叠/)
+  await act(async () => { click(h.dom, buttons(doc, '展开正文')[0]) })
+  assert.match(doc.body.textContent, /正文采用第一人称。/)
+  await act(async () => { click(h.dom, button(doc, '收起正文')) })
+  assert.equal(doc.body.textContent.includes('正文采用第一人称。'), false)
 
   await act(async () => { click(h.dom, button(doc, '编辑方案')) })
+  assert.equal(button(doc, '加载到本局'), undefined, '编辑方案时不再在下方重复显示方案卡片')
+  assert.equal(button(doc, '编辑方案'), undefined)
   assert.ok([...doc.querySelectorAll('input')].some(input => input.value === '人称方案'), '编辑界面应带出方案名')
   const radios = [...doc.querySelectorAll('input[type="radio"]')]
   assert.equal(radios.length, 3)
   assert.deepEqual(radios.map(input => input.checked), [true, false, false])
   await act(async () => { click(h.dom, radios[2]) })
   assert.deepEqual(radios.map(input => input.checked), [false, false, true], '选择第三人称后另外两条自动关闭')
-  assert.equal(doc.querySelectorAll('textarea').length, 4, '每条都有正文编辑区')
+  assert.equal(doc.querySelectorAll('textarea').length, 0, '编辑方案默认也不直接展开长正文')
+  assert.equal(buttons(doc, '展开正文').length, 4)
+  await act(async () => { click(h.dom, buttons(doc, '展开正文')[0]) })
+  assert.equal(doc.querySelectorAll('textarea').length, 1)
+  assert.equal(doc.querySelector('textarea').value, '正文采用第一人称。')
+  assert.ok(button(doc, '收起正文'))
   await act(async () => { click(h.dom, button(doc, '保存方案')); await flush() })
   const save = calls.find(call => call.method === 'updateGuideLibrary')
   assert.ok(save)
@@ -138,6 +154,12 @@ test('局内 Guide 分组显示共享方案和本局条目，支持单选开关�
   assert.match(doc.body.textContent, /本局单独条目/)
   assert.match(doc.body.textContent, /人称方案/)
   assert.match(doc.body.textContent, /2 局使用/)
+  assert.equal(doc.body.textContent.includes('只在本局生效。'), false, '局内 Guide 默认折叠正文')
+  assert.match(doc.body.textContent, /正文已折叠/)
+  await act(async () => { click(h.dom, buttons(doc, '展开正文')[0]) })
+  assert.match(doc.body.textContent, /只在本局生效。/)
+  await act(async () => { click(h.dom, button(doc, '收起正文')) })
+  assert.equal(doc.body.textContent.includes('只在本局生效。'), false)
   assert.equal(doc.querySelectorAll('input[type="radio"]').length, 3)
   assert.equal(doc.querySelectorAll('input[type="checkbox"]').length, 2)
   await act(async () => { click(h.dom, doc.querySelectorAll('input[type="radio"]')[2]); await flush() })
