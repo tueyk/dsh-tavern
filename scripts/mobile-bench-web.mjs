@@ -19,10 +19,11 @@ import { createServer } from 'node:http';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium, devices } from 'playwright';
+import { chromium, devices, errors } from 'playwright';
 import { compareMobileBenchPairs, confirmedMobileBenchAlerts, formatMobileBenchComparison, median, mobileBenchMetrics } from './mobile-bench-compare.mjs';
 
 const { values: cli } = parseArgs({
+  args: import.meta.main ? process.argv.slice(2) : [],
   options: {
     url: { type: 'string', default: 'http://127.0.0.1:3000' },
     'baseline-url': { type: 'string' },
@@ -154,6 +155,55 @@ async function visible(locator, timeout = 1000) {
   }
 }
 
+export async function openBenchmarkCardPicker(page) {
+  const notice = page.getByRole('dialog', { name: /^(预览版说明|Preview Notice)$/ });
+  const proceed = notice.getByRole('button', { name: /^(继续|Continue)$/ });
+  const dialog = page.getByRole('dialog', { name: /^(选择人物卡开始游玩|Select a Character Card to start playing)$/i });
+  const collapsedDrawer = '[data-sidebar-drawer][data-sidebar-collapsed]';
+  const openDrawer = page.locator('[data-sidebar-drawer]:not([data-sidebar-collapsed])');
+  const pick = page.getByRole('button', { name: /选择人物卡.*新开游玩|Select a Character Card.*New Play/ })
+    .and(page.locator(`:not(${collapsedDrawer} *)`)).filter({ visible: true }).first();
+  const opener = page.locator('[data-mobile-nav="fab"], [data-mobile-nav="toggle"], [data-sidebar-opener]')
+    .or(page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)$/i }))
+    .filter({ visible: true }).first();
+
+  const deadline = Date.now() + 30000;
+  let openedSidebar = false;
+  let requestedPicker = false;
+  let lastClickError;
+  while (Date.now() < deadline) {
+    // The Host loads its acknowledgement asynchronously. Recheck between
+    // clicks because the notice can cover controls that were already visible.
+    if (await notice.isVisible()) {
+      await proceed.click();
+      await notice.waitFor({ state: 'hidden' });
+      continue;
+    }
+    // The picker can already be open, or appear during a click attempt and
+    // intercept it. Once the button was clicked, wait for the picker to render.
+    if (await dialog.isVisible()) return dialog;
+    const pickReady = !requestedPicker && await pick.isVisible();
+    const shouldOpen = !requestedPicker && !pickReady && !openedSidebar &&
+      !await openDrawer.isVisible() && await opener.isVisible();
+    if (pickReady || shouldOpen) {
+      try {
+        await (pickReady ? pick : opener).click({ timeout: Math.min(1000, Math.max(1, deadline - Date.now())) });
+        if (pickReady) requestedPicker = true;
+        else openedSidebar = true;
+        lastClickError = undefined;
+      } catch (error) {
+        if (!(error instanceof errors.TimeoutError)) throw error;
+        lastClickError = error;
+      }
+    } else {
+      await sleep(100);
+    }
+  }
+  throw new Error(requestedPicker
+    ? '点击新开游玩后，人物卡选择框未显示'
+    : '无法打开人物卡选择框：无法操作侧栏或开局按钮', { cause: lastClickError });
+}
+
 // 真实酒馆在干净 profile 下先落在开始页（hero）：首次有预览说明弹层，
 // 默认 CLI 用宿主的「打开侧边栏」按钮，移动布局也可用导航按钮打开左侧抽屉，
 // 点「选择人物卡 · 新开游玩」→ 选卡开局 → 进入聊天界面。
@@ -164,36 +214,19 @@ async function enterChat(page, options = {}) {
   // 第 2、3 次采样在更长的聊天上运行，中位数随历史漂移。
   if (!options.fresh && await visible(input, 1500)) return;
 
-  const proceed = page.getByRole('button', { name: /^(Continue|继续)$/ });
-  if (await visible(proceed, 1500)) {
-    await proceed.first().click();
-    if (await visible(input, 1500)) return;
+  const dialog = await openBenchmarkCardPicker(page);
+  // 当前人物卡列表是 .dsh-tavern-card-grid-open（aria-label = 卡名）；
+  // 兼容旧版/工作台任务用的 .dsh-tavern-card-pick。
+  const cards = CONFIG.cardName
+    ? dialog.getByRole('button', { name: CONFIG.cardName, exact: true }).or(
+        dialog.locator('.dsh-tavern-card-pick').filter({ hasText: CONFIG.cardName }),
+      )
+    : dialog.locator('.dsh-tavern-card-grid-open, .dsh-tavern-card-pick').filter({ visible: true });
+  if (!(await visible(cards, 15000))) {
+    throw new Error(`人物卡选择框中找不到人物卡「${CONFIG.cardName || '(任意)'}」`);
   }
-
-  const sidebarToggle = page.locator('[data-mobile-nav="fab"], [data-mobile-nav="toggle"]')
-    .or(page.getByRole('button', { name: /^(打开侧边栏|Open sidebar)$/i }))
-    .filter({ visible: true });
-  if (await visible(sidebarToggle, 20000)) await sidebarToggle.first().click();
-
-  const pick = page.getByRole('button', { name: /选择人物卡.*新开游玩|Select a Character Card.*New Play/ });
-  if (await visible(pick, 15000)) {
-    await pick.first().click();
-    const dialog = page.locator('.dsh-tavern-card-picker');
-    await visible(dialog, 15000);
-    // 当前人物卡列表是 .dsh-tavern-card-grid-open（aria-label = 卡名）；
-    // 兼容旧版/工作台任务用的 .dsh-tavern-card-pick。
-    const cards = CONFIG.cardName
-      ? dialog.getByRole('button', { name: CONFIG.cardName, exact: true }).or(
-          dialog.locator('.dsh-tavern-card-pick').filter({ hasText: CONFIG.cardName }),
-        )
-      : dialog.locator('.dsh-tavern-card-grid-open, .dsh-tavern-card-pick').filter({ visible: true });
-    if (!(await visible(cards, 15000))) {
-      throw new Error(`人物卡选择框中找不到人物卡「${CONFIG.cardName || '(任意)'}」`);
-    }
-    await cards.first().click();
-    await visible(input, 30000);
-  }
-  if (!(await visible(input, 20000))) {
+  await cards.first().click();
+  if (!(await visible(input, 30000))) {
     throw new Error(
       `无法进入聊天界面：输入框 "${CONFIG.inputSelector}" 不可见` +
         (CONFIG.cardName ? `（人物卡「${CONFIG.cardName}」可能不存在）` : '（可用 --card-name 指定人物卡）'),
@@ -402,10 +435,12 @@ async function main() {
   });
 
   try {
-    console.log(`[warmup] running 1 warmup iteration at ${CONFIG.cpuRate}x CPU throttling...`);
     const urls = { candidate: CONFIG.url };
     if (CONFIG.baselineUrl) urls.baseline = CONFIG.baselineUrl;
-    for (const url of Object.values(urls)) await runSingleIteration(browser, stats, url);
+    for (const [variant, url] of Object.entries(urls)) {
+      console.log(`[warmup] ${variant}: running 1 warmup iteration at ${CONFIG.cpuRate}x CPU throttling...`);
+      await runSingleIteration(browser, stats, url);
+    }
 
     const samples = [];
     const measure = async () => {
@@ -456,7 +491,10 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`[error] ${err.message}`);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error(`[error] ${err.message}`);
+    if (err.cause) console.error(err.cause.message);
+    process.exit(1);
+  });
+}

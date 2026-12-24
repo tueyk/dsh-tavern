@@ -257,8 +257,15 @@ export function createAutoCompaction(deps) {
           }
           return { status: 'pending' }
         }
+        let beforePressure = null
+        // Only a run that includes the foreground can save foreground pressure.
+        if (runForeground && typeof deps.pressure === 'function') {
+          try { beforePressure = await deps.pressure(options.agent, signal, options.pendingMessages, initial.sessionId) } catch {}
+        }
         operation = { id: randomUUID(), status: 'running', reason: options.manual ? 'manual' : (runForeground ? foregroundPolicy.mode : backgroundPolicy.mode), startedAt: Date.now(),
           foregroundSessionId: runForeground ? chat.sessionId : '', rounds, branch: chat.timeline?.branchId || '', revision: chat.timeline?.revision,
+          ...(Number.isFinite(beforePressure?.totalTokens) ? { beforeTokens: beforePressure.totalTokens } : {}),
+          ...(Number.isFinite(beforePressure?.percent) ? { beforePercent: beforePressure.percent } : {}),
           foreground: await receipt('foreground', chat.sessionId, runForeground) }
         // Every member whose Session the save binds is compacted beside the foreground.
         for (const member of TIMELINE_MEMBERS) {
@@ -333,14 +340,21 @@ export function createAutoCompaction(deps) {
       operation.status = sides.every(success) ? 'completed' : sides.some(side => operation[side].status === 'succeeded') ? 'partial' : 'failed'
       operation.completedAt = Date.now()
       let measurementWarning = ''
-      if (foregroundPolicy.mode === 'percent' && operation.foreground?.status === 'succeeded') {
+      const measureAfter = typeof deps.pressure === 'function' && operation.foreground?.status === 'succeeded'
+        && (foregroundPolicy.mode === 'percent' || operation.status === 'completed')
+      if (measureAfter) {
         try {
           const after = await deps.pressure(options.agent, signal, options.pendingMessages, initial.sessionId)
           if (Number.isFinite(after?.percent)) operation.afterPercent = after.percent
+          if (Number.isFinite(after?.totalTokens)) operation.afterTokens = after.totalTokens
+          if (Number.isFinite(after?.modelWindow)) operation.afterContextWindow = after.modelWindow
+          if (Number.isFinite(operation.beforeTokens) && Number.isFinite(after?.totalTokens)) {
+            operation.savedTokens = Math.max(0, Math.round(operation.beforeTokens - after.totalTokens))
+          }
         } catch {
           // Measurement is advisory; even cancellation here cannot undo the
           // already committed per-side receipts or leave maintenance running.
-          measurementWarning = '压缩后上下文占用测量失败，压缩结果已保存。'
+          if (foregroundPolicy.mode === 'percent') measurementWarning = '压缩后上下文占用测量失败，压缩结果已保存。'
         }
       }
       const failures = sides.filter(side => operation[side].status === 'failed')

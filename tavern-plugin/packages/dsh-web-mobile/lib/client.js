@@ -4726,6 +4726,17 @@ html[data-dsh-native-webview="1"] *::after {
 html[data-dsh-native-webview="1"] [data-mobile-nav="session-log-menu"] {
   background: var(--dsw-alias-bg-elevated, var(--dsw-alias-bg-base, #fff));
 }
+/* APK 长按由酒馆的操作菜单处理。编辑区保留系统选字和粘贴。
+   排除名单里的四处是供玩家复制的内容，连同子元素按各自的样式选字；:where 不抬高这条规则的优先级。 */
+html[data-dsh-native-webview="1"] body :not(input, textarea, [contenteditable], [contenteditable] *,
+  :where(.dsh-tavern-error-message, .dsh-tavern-error-raw, .dsh-tavern-image-plan dd, .dsh-wbl-preview-text),
+  :where(.dsh-tavern-error-message, .dsh-tavern-error-raw, .dsh-tavern-image-plan dd, .dsh-wbl-preview-text) *) {
+  user-select: none;
+}
+html[data-dsh-native-webview="1"] body :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+  user-select: text;
+}
+
 /* 原生 APK 的版本检查与热更新完全由启动页负责，隐藏主界面侧栏底部的检查更新、更新源与离线安装包控件，
    仅保留版本号与宿主「设置」按钮同行展示。 */
 html[data-dsh-native-webview="1"] .dsh-tavern-update-actions,
@@ -5005,31 +5016,25 @@ var en = {
   "chatJumpBottom": "Back to the latest reply"
 };
 
+// tavern-plugin/packages/dsh-web-mobile/src/client/platform/motion.ts
+function isReducedMotion() {
+  if (typeof document !== "undefined") {
+    const root = document.documentElement;
+    if (root !== null && root.getAttribute("data-dsh-motion") === "reduced") return true;
+  }
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+function reducedMotionQuery() {
+  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
+  return window.matchMedia("(prefers-reduced-motion: reduce)");
+}
+
 // tavern-plugin/packages/dsh-web-mobile/src/client/platform/visible-band.ts
 var VISIBLE_BAND_EVENT = "dsh-mobile-visible-band";
-var NATIVE_IME_EVENT = "dsh-tavern:ime";
-function readNativeImeState() {
-  const raw = window.__dshNativeImeState;
-  if (!raw || typeof raw !== "object") return null;
-  const height = typeof raw.height === "number" && Number.isFinite(raw.height) && raw.height > 0 ? raw.height : 0;
-  const target = typeof raw.target === "number" && Number.isFinite(raw.target) && raw.target > 0 ? raw.target : 0;
-  const restSafeBottom = typeof raw.restSafeBottom === "number" && Number.isFinite(raw.restSafeBottom) && raw.restSafeBottom > 0 ? raw.restSafeBottom : 0;
-  return {
-    height,
-    target,
-    animating: Boolean(raw.animating),
-    restSafeBottom
-  };
-}
-function isNativeImeAnimating() {
-  return readNativeImeState()?.animating === true;
-}
 function effectiveVisibleHeight() {
   const inner = window.innerHeight;
-  const vv = window.visualViewport?.height ?? inner;
-  const ime = readNativeImeState();
-  const nativeVisible = ime !== null && !ime.animating && ime.height > 0 ? Math.max(1, inner - ime.height) : inner;
-  return Math.max(1, Math.min(inner, vv, nativeVisible));
+  return Math.max(1, Math.min(inner, window.visualViewport?.height ?? inner));
 }
 
 // tavern-plugin/packages/dsh-web-mobile/src/client/platform/drawer-open.ts
@@ -5082,7 +5087,6 @@ function openDrawerAfterKeyboard(open) {
     window.clearTimeout(capTimer);
     window.visualViewport?.removeEventListener("resize", onResize);
     window.removeEventListener("resize", onResize);
-    window.removeEventListener(NATIVE_IME_EVENT, onResize);
     state.cancelPending = null;
   };
   const finish = () => {
@@ -5093,7 +5097,11 @@ function openDrawerAfterKeyboard(open) {
   state.cancelPending = cancel;
   window.visualViewport?.addEventListener("resize", onResize);
   window.addEventListener("resize", onResize);
-  window.addEventListener(NATIVE_IME_EVENT, onResize);
+}
+function openNativeDrawer(drag, frame) {
+  const host = window;
+  if (!host.__dshOpenNativeDrawer || frame && getComputedStyle(frame).direction === "rtl") return false;
+  return host.__dshOpenNativeDrawer(drag, isReducedMotion()) === true;
 }
 
 // tavern-plugin/packages/dsh-web-mobile/src/client/effects/drawer-layer.ts
@@ -5578,20 +5586,6 @@ function consumeIfGestured(event) {
     el = isElementLike(el.parentElement) ? el.parentElement : null;
   }
   return false;
-}
-
-// tavern-plugin/packages/dsh-web-mobile/src/client/platform/motion.ts
-function isReducedMotion() {
-  if (typeof document !== "undefined") {
-    const root = document.documentElement;
-    if (root !== null && root.getAttribute("data-dsh-motion") === "reduced") return true;
-  }
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return false;
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-}
-function reducedMotionQuery() {
-  if (typeof window === "undefined" || typeof window.matchMedia !== "function") return null;
-  return window.matchMedia("(prefers-reduced-motion: reduce)");
 }
 
 // tavern-plugin/packages/dsh-web-mobile/src/client/effects/drawer-motion.ts
@@ -6173,6 +6167,12 @@ function tryLock(event, direction) {
   const rtl = direction();
   if (strokeMode === "pending") {
     const rightward = rtl ? dx < 0 : dx > 0;
+    if (strokePhone && rightward && !rtl && !lockDrawerOpen && !filesPanelOpen() && openNativeDrawer(true)) {
+      releaseTextFocus();
+      if (event.target instanceof Element) markStrokeConsumed(event.target);
+      reset();
+      return false;
+    }
     strokeMode = closedStateStrokeMode(rightward);
   }
   if (strokeMode === "files") {
@@ -6432,6 +6432,7 @@ function toggleDrawer(ctx) {
   const frame = getFrame();
   if (frame !== null && frame.hasAttribute("data-sidebar-collapsed")) {
     openDrawerAfterKeyboard(() => {
+      if (window.matchMedia(PHONE_DRAWER_QUERY).matches && !foreignModalOpen() && !getRightDrawer()?.hasAttribute("data-sidebar-right-open") && openNativeDrawer(false, frame)) return;
       drawerOpening();
       if (openDrawerAnimated(ctx)) return;
       ctx.layout.toggleSidebar();
@@ -6733,7 +6734,6 @@ function syncStableViewportHeight() {
     document.dispatchEvent(new CustomEvent(VISIBLE_BAND_EVENT));
   };
   const syncStableViewport = () => {
-    if (isNativeImeAnimating()) return;
     const height = window.innerHeight;
     const width = window.innerWidth;
     const visible = window.visualViewport;
@@ -6762,26 +6762,14 @@ function syncStableViewportHeight() {
       }
     }
   };
-  const onNativeImeSettled = () => {
-    if (isNativeImeAnimating()) return;
-    const available = effectiveVisibleHeight();
-    const visibleValue = `${available}px`;
-    pendingVisible = visibleValue;
-    pendingVisibleFrames = 2;
-    if (root.style.getPropertyValue("--dsha-mobile-visible-vh") !== visibleValue) {
-      publishVisible(visibleValue);
-    }
-  };
   syncStableViewport();
   window.addEventListener("resize", syncStableViewport);
   window.visualViewport?.addEventListener("resize", syncStableViewport);
   window.visualViewport?.addEventListener("scroll", syncStableViewport);
-  window.addEventListener(NATIVE_IME_EVENT, onNativeImeSettled);
   return () => {
     window.removeEventListener("resize", syncStableViewport);
     window.visualViewport?.removeEventListener("resize", syncStableViewport);
     window.visualViewport?.removeEventListener("scroll", syncStableViewport);
-    window.removeEventListener(NATIVE_IME_EVENT, onNativeImeSettled);
     if (pendingVisibleFrame !== 0) cancelAnimationFrame(pendingVisibleFrame);
     pendingVisibleFrame = 0;
     root.style.removeProperty("--dsha-mobile-visible-vh");
@@ -7160,7 +7148,6 @@ function installComposerClearance(ctx) {
     window.addEventListener("orientationchange", schedule);
     window.visualViewport?.addEventListener("resize", schedule);
     window.visualViewport?.addEventListener("scroll", schedule);
-    window.addEventListener(NATIVE_IME_EVENT, schedule);
     document.addEventListener("focusin", schedule, true);
     document.addEventListener("focusout", schedule, true);
     schedule();
@@ -7169,7 +7156,6 @@ function installComposerClearance(ctx) {
       window.removeEventListener("orientationchange", schedule);
       window.visualViewport?.removeEventListener("resize", schedule);
       window.visualViewport?.removeEventListener("scroll", schedule);
-      window.removeEventListener(NATIVE_IME_EVENT, schedule);
       document.removeEventListener("focusin", schedule, true);
       document.removeEventListener("focusout", schedule, true);
       if (frame !== 0) {
@@ -9203,6 +9189,10 @@ function triggerNativeHaptic(kind) {
   } catch {
   }
 }
+var DRAWER_THRESHOLD_DEDUPE_MS = 1e3;
+function shouldFireDrawerThreshold(lastInteractionHapticAt, now) {
+  return now - lastInteractionHapticAt >= DRAWER_THRESHOLD_DEDUPE_MS;
+}
 function computeHorizontalEdgeFade(scrollLeft, clientWidth, scrollWidth) {
   if (scrollWidth <= clientWidth + 2) return "";
   const leftHidden = scrollLeft > 2;
@@ -9291,6 +9281,11 @@ function installNativeBridge(ctx) {
         if (typeof unsub === "function") cleanups.push(unsub);
       }
       const PRESSABLE_SELECTOR = 'button:not(:disabled), [role="button"]:not([aria-disabled="true"]), [role="menuitem"]:not([aria-disabled="true"]), [role="menuitemradio"], [role="option"], [role="tab"], [role="treeitem"], a[href], summary';
+      let lastInteractionHapticAt = -Infinity;
+      const fireInteractionHaptic = (kind) => {
+        lastInteractionHapticAt = performance.now();
+        triggerNativeHaptic(kind);
+      };
       const SCROLLABLE_ANCESTOR_LIMIT = 12;
       const inScrollableAncestor = (target) => {
         let node = target;
@@ -9318,9 +9313,10 @@ function installNativeBridge(ctx) {
         if (inScrollableAncestor(interactive)) return;
         pressHapticFired = true;
         pressHapticAt = performance.now();
-        triggerNativeHaptic("press");
+        fireInteractionHaptic("press");
       };
       const onClick = (event) => {
+        if (!event.isTrusted) return;
         const target = event.target instanceof Element ? event.target : null;
         if (target === null) return;
         if (target.closest('input[type="checkbox"], input[type="radio"], [role="switch"]')) return;
@@ -9333,7 +9329,7 @@ function installNativeBridge(ctx) {
           }
           pressHapticFired = false;
           pressHapticAt = 0;
-          triggerNativeHaptic("tap");
+          fireInteractionHaptic("tap");
         }
       };
       const onPointerCancel = () => {
@@ -9344,7 +9340,7 @@ function installNativeBridge(ctx) {
         const target = event.target instanceof Element ? event.target : null;
         if (target === null) return;
         if (target.matches('input[type="checkbox"], input[type="radio"], select') || target.closest('[role="switch"]')) {
-          triggerNativeHaptic("toggle");
+          fireInteractionHaptic("toggle");
         }
       };
       const RANGE_HAPTIC_MIN_INTERVAL_MS = 65;
@@ -9374,6 +9370,7 @@ function installNativeBridge(ctx) {
       const drawerObserver = new MutationObserver((records) => {
         for (const r of records) {
           if (r.type === "attributes" && r.attributeName === "data-mobile-nav-drawer-open") {
+            if (!shouldFireDrawerThreshold(lastInteractionHapticAt, performance.now())) return;
             triggerNativeHaptic("threshold");
             break;
           }

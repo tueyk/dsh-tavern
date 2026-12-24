@@ -1,5 +1,6 @@
 import { readClientSource } from './helpers/runtime-artifacts.mjs'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { createRequire } from 'node:module'
 const { rpcFetchPriority } = createRequire(import.meta.url)('../tavern-plugin/src/client/rpc-transport.cjs')
@@ -214,4 +215,11 @@ test('setChannel 调用 setUpdateChannel 并发布新通道的状态', async () 
   assert.deepEqual(h.calls, ['setUpdateChannel'])
   assert.equal(h.status().releaseChannel, 'test')
   h.stop()
+})
+
+test('侧边栏更新确认不绑定会话 scope，切换对话后点击更新仍可弹出确认框', () => {
+  const sidebar = readFileSync(new URL('../tavern-plugin/src/client/features/sidebar.js', import.meta.url), 'utf8')
+  assert.match(sidebar, /const askUpdateConfirm = useTavernConfirm\(\)/)
+  assert.match(sidebar, /createUpdateStatusController\(\{[\s\S]*?confirm:\s*\(\.\.\.args\)\s*=>\s*askUpdateConfirmRef\.current\(\.\.\.args\)/)
+  assert.doesNotMatch(sidebar, /createUpdateStatusController\(\{[^}]*confirm:\s*askConfirm\b/)
 })
