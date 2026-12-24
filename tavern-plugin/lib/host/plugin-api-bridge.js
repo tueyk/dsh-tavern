@@ -35,6 +35,7 @@ import { STORY_CONTEXT_TOOL_NAME, STORY_GENERATE_TOOL_NAME, STORY_SUBMIT_TOOL_NA
 import { STYLE_REFERENCE_TOOL_NAME } from '../domain/style-reference-protocol.cjs'
 import { conversationUsesWhiteGlove } from '../domain/tavern-settings.js'
 import { resolveTurnGuides } from '../domain/turn-guides.js'
+import { guideEntryEnabled } from '../domain/guide-content.js'
 import { DISABLED_FILE, loaderOrigin, runningUserPlugins } from '../domain/user-plugins.js'
 import { createWritingPreparationSources } from '../domain/writing-preparation-sources.js'
 import { createFigurePictures } from '../image-character-pictures.js'
@@ -493,7 +494,7 @@ export function createPluginApiBridge({
         stage: 'read-material',
         chat,
         guideSections: pluginApi?.guideSections,
-      }).catch(() => ({ texts: Array.isArray(chat.guides) ? chat.guides.map(g => str(g?.text ?? g).trim()).filter(Boolean) : [] }))
+      }).catch(() => ({ texts: Array.isArray(chat.guides) ? chat.guides.filter(guideEntryEnabled).map(g => str(g?.text ?? g).trim()).filter(Boolean) : [] }))
       return {
         posture: '',
         guides: playGuides.texts,

@@ -18,7 +18,7 @@ function worldBookForClient(record, options) {
 // `deps` carries the services ../index.js builds; dispatchMethod routes by method name.
 export function createResourceHandlers(deps) {
   const { agentRegistry, bindScript, boundScriptActivation, chatForSession, chatHeaderForSession, ctx, dataRoot, deletePreset,
-    deleteResource, deleteScript, exportSettingsBundle, fileResources, groupOfMode, guideLibrary,
+    deleteResource, deleteScript, exportSettingsBundle, fileResources, groupOfMode, conversationGuides,
     importPreset, importScript, importSettingsBundle, importSource, listTavernResources, onWorldbookGateError, presetLibrary,
     previewPreset, readChat, readChatCard, readScript, readTavernSettings, renameResource, resourceGraph, runtimePresets,
     scriptContinuity, scriptNavigation, scriptOrganization, sessionActivity, skillImportFiles, str, tavernSkills, updateChat,
@@ -468,14 +468,16 @@ export function createResourceHandlers(deps) {
       return await scriptNavigation.point(args?.sessionId, args || {})
     },
     async updateGuideLibrary(args) {
-      return { item: await guideLibrary.update(args) }
+      return await conversationGuides.updateLibrary(args || {})
     },
     async deleteGuideLibrary(args) {
-      await guideLibrary.remove(args)
-      return { ok: true }
+      return await conversationGuides.deleteLibrary(args || {})
+    },
+    async createGuideLibrary(args) {
+      return await conversationGuides.createLibrary(args || {})
     },
     async listGuideLibrary(args) {
-      return { items: await guideLibrary.list() }
+      return await conversationGuides.listLibrary()
     },
     async getFrameStorage(args, method, serverTemplate, authority) {
       const { frameStorage } = deps

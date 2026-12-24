@@ -193,6 +193,15 @@ export function createPlayHandlers(deps) {
     async deleteGuide(args) {
       return { guides: await conversationGuides.remove(args?.sessionId, args) }
     },
+    async updateGuideEntry(args) {
+      return { guides: await conversationGuides.updateEntry(args?.sessionId, args || {}) }
+    },
+    async moveGuide(args) {
+      return { guides: await conversationGuides.move(args?.sessionId, args || {}) }
+    },
+    async unlinkGuideLibrary(args) {
+      return { guides: await conversationGuides.unlink(args?.sessionId, args?.schemeId) }
+    },
     async deleteMessages(args) {
       autoChoices.cancel(args && args.sessionId)
       const storyDirect = Array.isArray(args?.items) && args.items.length > 0 && args.items.every(item => Number.isSafeInteger(item?.messageIndex))

@@ -724,6 +724,35 @@ textarea.fork-status-guide-input:focus { outline: none; border-color: color-mix(
   background: var(--fork-hover); color: var(--fork-ink); font: 12px/1 var(--fork-font-ui); cursor: pointer; }
 .fork-status-guide-row > .fork-status-guide-save:hover:not(:disabled) { border-color: color-mix(in srgb, var(--fork-accent) 55%, var(--fork-hairline)); color: var(--fork-accent); }
 .fork-status-guide-row > .fork-status-guide-save:disabled { cursor: default; opacity: .45; }
+.dsh-tavern-guide-manager { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
+.fork-status-guide-block { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--fork-hairline); border-radius: 8px; }
+.fork-status-guide-block.is-shared { border-left: 3px solid var(--fork-accent, #6b8afd); }
+.fork-status-guide-block-head { display: flex; flex-direction: column; gap: 5px; }
+.fork-status-guide-block-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.45; }
+.fork-status-guide-block-title strong { font-weight: 600; overflow-wrap: anywhere; }
+.fork-status-guide-block-meta { color: var(--fork-ink-3); }
+.fork-status-guide-block-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.fork-status-guide-block-actions > button, .fork-status-guide-entry-tools > button, .fork-status-guide-enable input { box-sizing: border-box; }
+.fork-status-guide-block-actions > button, .fork-status-guide-entry-tools > button { min-height: 26px; padding: 2px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
+.fork-status-guide-block-actions > button:hover:not(:disabled), .fork-status-guide-entry-tools > button:hover:not(:disabled) { background: var(--fork-hover); color: var(--fork-ink); }
+.fork-status-guide-block-actions > button:disabled, .fork-status-guide-entry-tools > button:disabled { opacity: .45; cursor: default; }
+.fork-status-guide-entry { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px; background: var(--fork-hover); color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.5; }
+.fork-status-guide-entry.is-disabled { opacity: .62; }
+.fork-status-guide-entry-head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.fork-status-guide-enable { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.fork-status-guide-enable input { margin: 0; }
+.fork-status-guide-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--fork-hairline); border-radius: 5px; color: var(--fork-ink-3); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
+.fork-status-guide-tag.shared { border-color: color-mix(in srgb, var(--fork-accent, #6b8afd) 45%, var(--fork-hairline)); color: var(--fork-accent, #6b8afd); }
+.fork-status-guide-entry-tools { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.fork-status-guide-entry-body strong { display: block; margin-bottom: 2px; font-weight: 600; overflow-wrap: anywhere; }
+.fork-status-guide-entry-body p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.fork-status-guide-edit { display: grid; gap: 6px; margin-top: 4px; }
+.dsh-tavern-guide-field { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--fork-hairline); border-radius: 7px; background: transparent; color: var(--fork-ink); font: var(--fork-fs-meta)/1.5 var(--fork-font-ui); }
+.dsh-tavern-guide-field:focus { outline: none; border-color: color-mix(in srgb, var(--fork-accent, #6b8afd) 60%, var(--fork-hairline)); }
+.fork-status-guide-edit .dsh-tavern-guide-field { background: var(--fork-bg, transparent); }
+.fork-status-guide-edit textarea.dsh-tavern-guide-field { resize: vertical; min-height: 64px; }
+.fork-status-guide-error { margin: 0; color: var(--dsh-tavern-accent-error, #d9534f); font-size: var(--fork-fs-meta); overflow-wrap: anywhere; }
+.fork-status-guide-notice { margin: 0; color: var(--fork-ink-3); font-size: var(--fork-fs-meta); overflow-wrap: anywhere; }
 @media (hover: none) { .fork-status-guide-row > textarea.fork-status-guide-input, .fork-status-guide-row > .fork-status-guide-save { min-height: 38px; } }
 .fork-status-foot { display: flex; align-items: flex-start; justify-content: flex-end; gap: 8px; padding-top: 10px; border-top: 1px solid var(--fork-hairline); }
 .fork-status-foot > .fork-status-menu { margin-right: auto; }

@@ -1,78 +1,519 @@
-        function GuideLibraryTab(props) {
-            const h = React.createElement;
-            const sessionId = props.scope?.sessionId;
-            const [editing, setEditing] = React.useState(null);
-            const [drafts, setDrafts] = React.useState([]);
-            const [items, setItems] = React.useState(null);
-            const [busy, setBusy] = React.useState(false);
-            const [notice, setNotice] = React.useState("");
-            const [error, setError] = React.useState("");
-            const askConfirm = useTavernConfirm(sessionId);
-            async function refresh() {
-                setError("");
-                try { setItems((await rpc("listGuideLibrary", {}, sessionId)).items); }
-                catch (err) { setError(String(err.message || err)); }
-            }
-            React.useEffect(() => {
-                refresh();
-                const onData = event => { if (tavernDataChangeAffects(event, ["guide-library"], "guide-library")) refresh(); };
-                window.addEventListener("dsh-tavern-data-changed", onData);
-                return () => window.removeEventListener("dsh-tavern-data-changed", onData);
-            }, [sessionId]);
-            async function load(id) {
-                setBusy(true); setError(""); setNotice("");
-                try {
-                    await rpc("loadGuideLibrary", { id }, sessionId);
-                    liveTavernView.invalidate(sessionId);
-                    setNotice((globalThis.__dshTavernT?.("guideLibrary.0bff5128") ?? "已加载到本局，保留已有指导并跳过重复内容。"));
-                } catch (err) { setError(String(err.message || err)); }
-                finally { setBusy(false); }
-            }
-            async function update(item, patch) {
-                setBusy(true); setError(""); setNotice("");
-                try {
-                    await rpc("updateGuideLibrary", { id: item.id, expected: item, ...patch }, sessionId);
-                    setEditing(null); await refresh();
-                    notifyTavernDataChanged(["guide-library"], "guide-library");
-                    setNotice((globalThis.__dshTavernT?.("guideLibrary.8274135e") ?? "已保存到 Guide 库，已加载到游戏的指导不变。"));
-                } catch (err) { setError(String(err.message || err)); }
-                finally { setBusy(false); }
-            }
-            async function remove(item) {
-                if (!await askConfirm((globalThis.__dshTavernT?.("guideLibrary.72b9c65f") ?? "已加载到游戏的指导不受影响。"), { title: (globalThis.__dshTavernT ? globalThis.__dshTavernT("guideLibrary.c2e4ac7f", { p0: item.name }) : ("删除 Guide 方案“" + item.name + "”？")), confirmText: (globalThis.__dshTavernT?.("common.3755f56f") ?? "删除"), danger: true, hide: "guide" })) return;
-                setBusy(true); setError(""); setNotice("");
-                try {
-                    await rpc("deleteGuideLibrary", { id: item.id, expected: item }, sessionId);
-                    await refresh();
-                    notifyTavernDataChanged(["guide-library"], "guide-library");
-                    setNotice((globalThis.__dshTavernT?.("guideLibrary.66b7adac") ?? "已从 Guide 库删除该方案。"));
-                } catch (err) { setError(String(err.message || err)); }
-                finally { setBusy(false); }
-            }
-            async function rename(item) {
-                const name = await askTavernText({ title: (globalThis.__dshTavernT?.("guideLibrary.7bedd1e3") ?? "重命名 Guide 方案"), initialValue: item.name, maxLength: 80 });
-                if (name && name !== item.name) await update(item, { name });
-            }
-            return h("div", { className: "dsh-tavern-user-profile" },
-                h("div", { className: "dsh-tavern-status-head" }, h("div", { className: "dsh-tavern-status-title" }, (globalThis.__dshTavernT?.("common.75f5f0a8") ?? "Guide 库")), h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: refresh }, (globalThis.__dshTavernT?.("common.38108eaa") ?? "刷新"))),
-                h("div", { className: "dsh-tavern-user-profile-body" },
-                    h("p", { className: "dsh-tavern-settings-desc" }, (globalThis.__dshTavernT?.("guideLibrary.b4f6aaa8") ?? "Guide 会注入模型上下文，用来引导剧情走向和文风。在酒馆状态中保存本局 Guide，在这里选择方案加载。加载会追加到本局，不替换已有指导。")),
-                    error ? h("p", { role: "alert" }, error) : null,
-                    notice ? h("p", { role: "status" }, notice) : null,
-                    items === null ? h(PanelLoading, { label: (globalThis.__dshTavernT?.("guideLibrary.a503a5b6") ?? "正在读取 Guide 库…") }) : !items.length ? h(EmptyState, { noun: (globalThis.__dshTavernT?.("guideLibrary.0fee25f0") ?? "方案") }) : items.map(item =>
-                        h("section", { key: item.id, className: "dsh-tavern-guide-library" },
-                            h("div", { className: "dsh-tavern-guide-heading" }, h("h3", null, item.name), h("button", { className: "dsh-tavern-btn", disabled: busy || !!editing, onClick: () => rename(item) }, (globalThis.__dshTavernT?.("common.1cd80fd7") ?? "重命名"))),
-                            editing?.id === item.id ? null : h("details", null, h("summary", null, (globalThis.__dshTavernT ? globalThis.__dshTavernT("guideLibrary.174cc731", { p0: item.guides.length }) : ("查看指导（" + item.guides.length + " 条）"))), item.guides.map((text, index) => h("p", { key: index, className: "dsh-tavern-guide-text" }, text))),
-                            editing?.id === item.id ? h("div", { className: "dsh-tavern-guide-editor" },
-                                h("p", { className: "dsh-tavern-settings-desc" }, (globalThis.__dshTavernT?.("guideLibrary.0302fbfd") ?? "可增加、删除或修改 Guide，点击保存修改后生效。")),
-                                drafts.map((text, index) => h("div", { key: index },
-                                    h("label", null, "Guide " + (index + 1), h("textarea", { className: "dsh-tavern-regen-input", rows: 3, value: text, maxLength: 2000, disabled: busy, onChange: event => setDrafts(drafts.map((value, n) => n === index ? event.target.value : value)) })),
-                                    h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setDrafts(drafts.filter((_, n) => n !== index)) }, (globalThis.__dshTavernT?.("guideLibrary.444e1c76") ?? "删除这条 Guide")))),
-                                h("div", { className: "dsh-tavern-guide-actions" },
-                                    h("button", { className: "dsh-tavern-btn", disabled: busy || drafts.length >= 20, onClick: () => setDrafts([...drafts, ""]) }, (globalThis.__dshTavernT?.("guideLibrary.b908ba7a") ?? "添加 Guide")),
-                                    h("button", { className: "dsh-tavern-btn", disabled: busy || !drafts.length || drafts.some(text => !text.trim()), onClick: () => update(editing, { guides: drafts }) }, (globalThis.__dshTavernT?.("common.60b4ae90") ?? "保存修改")),
-                                    h("button", { className: "dsh-tavern-btn", disabled: busy, onClick: () => setEditing(null) }, (globalThis.__dshTavernT?.("common.4d0b4688") ?? "取消")))) : h("div", { className: "dsh-tavern-guide-actions" },
-                                h("button", { className: "dsh-tavern-btn primary", disabled: busy || !!editing || !sessionId, onClick: () => load(item.id) }, (globalThis.__dshTavernT?.("guideLibrary.3c11bc8d") ?? "加载到本局")),
-                                h("button", { className: "dsh-tavern-btn", disabled: busy || !!editing, onClick: () => { setEditing(item); setDrafts([...item.guides]); setError(""); setNotice(""); } }, (globalThis.__dshTavernT?.("common.c9c77517") ?? "修改")),
-                                h("button", { className: "dsh-tavern-btn danger", disabled: busy || !!editing, onClick: () => remove(item) }, (globalThis.__dshTavernT?.("guideLibrary.5ce5cf57") ?? "删除方案")))))));
+function tavernGuideClientId() {
+    const cryptoApi = typeof crypto !== "undefined" ? crypto : null;
+    if (cryptoApi && typeof cryptoApi.randomUUID === "function") return cryptoApi.randomUUID();
+    return "guide-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 10);
+}
+
+function tavernGuideErrorMessage(error) {
+    return String(error && error.message || error || "");
+}
+
+function tavernGuideCloneDraftEntries(entries) {
+    return (Array.isArray(entries) ? entries : []).map(function (entry) {
+        return {
+            id: entry && entry.id || tavernGuideClientId(),
+            title: String(entry && entry.title || ""),
+            text: String(entry && entry.text || ""),
+            enabled: !(entry && entry.enabled === false),
+            group: String(entry && entry.group || ""),
+            createdAt: Number(entry && entry.createdAt) || Date.now()
+        };
+    });
+}
+
+function tavernGuideNormalizeDraft(entries, preferredId) {
+    const next = tavernGuideCloneDraftEntries(entries).map(function (entry) {
+        entry.group = entry.group.trim();
+        return entry;
+    });
+    const groups = new Map();
+    for (const entry of next) {
+        if (!entry.group) continue;
+        if (!groups.has(entry.group)) groups.set(entry.group, []);
+        groups.get(entry.group).push(entry);
+    }
+    for (const members of groups.values()) {
+        const preferred = preferredId && members.find(function (entry) { return entry.id === preferredId && entry.enabled; });
+        const active = members.find(function (entry) { return entry.enabled; });
+        const keep = preferred || active || members[0];
+        for (const entry of members) entry.enabled = entry === keep;
+    }
+    return next;
+}
+
+function tavernGuideToggleDraft(entries, id, enabled) {
+    const next = tavernGuideCloneDraftEntries(entries);
+    const target = next.find(function (entry) { return entry.id === id; });
+    if (!target) return next;
+    if (target.group.trim()) {
+        if (enabled === false) return tavernGuideNormalizeDraft(next);
+        for (const entry of next) {
+            if (entry.group.trim() === target.group.trim()) entry.enabled = entry.id === id;
         }
+        return tavernGuideNormalizeDraft(next, id);
+    }
+    target.enabled = enabled !== false;
+    return tavernGuideNormalizeDraft(next);
+}
+
+function tavernGuideAssignGroup(entries, id, group) {
+    const next = tavernGuideCloneDraftEntries(entries);
+    const target = next.find(function (entry) { return entry.id === id; });
+    if (!target) return next;
+    target.group = String(group || "").trim();
+    if (!target.group) return tavernGuideNormalizeDraft(next);
+    const others = next.filter(function (entry) { return entry.id !== id && entry.group.trim() === target.group; });
+    if (!others.some(function (entry) { return entry.enabled; })) target.enabled = true;
+    return tavernGuideNormalizeDraft(next, target.enabled ? id : "");
+}
+
+function tavernGuideRemoveDraft(entries, id) {
+    return tavernGuideNormalizeDraft(tavernGuideCloneDraftEntries(entries).filter(function (entry) { return entry.id !== id; }));
+}
+
+function tavernGuideSwapDraft(entries, index, delta) {
+    const next = tavernGuideCloneDraftEntries(entries);
+    const target = index + delta;
+    if (index < 0 || target < 0 || index >= next.length || target >= next.length) return next;
+    const item = next[index];
+    next[index] = next[target];
+    next[target] = item;
+    return next;
+}
+
+function tavernGuideDraftValidation(name, entries) {
+    const schemeName = String(name || "").trim();
+    if (!schemeName || schemeName.length > 80) return "请输入 1 至 80 字的方案名称";
+    if (!Array.isArray(entries) || entries.length < 1) return "方案至少需要一条条目";
+    if (entries.length > 20) return "方案最多保留 20 条条目";
+    for (let index = 0; index < entries.length; index += 1) {
+        const entry = entries[index];
+        if (String(entry.title || "").trim().length > 60) return "第 " + (index + 1) + " 条标题最多 60 字";
+        if (String(entry.group || "").trim().length > 40) return "第 " + (index + 1) + " 条的单选组名称最多 40 字";
+        const text = String(entry.text || "").trim();
+        if (!text) return "第 " + (index + 1) + " 条正文不能为空";
+        if (text.length > 2000) return "第 " + (index + 1) + " 条正文最多 2000 字";
+    }
+    const groups = new Map();
+    for (const entry of entries) {
+        const group = String(entry.group || "").trim();
+        if (!group) continue;
+        if (!groups.has(group)) groups.set(group, []);
+        groups.get(group).push(entry);
+    }
+    for (const [group, members] of groups) {
+        const active = members.filter(function (entry) { return entry.enabled !== false; }).length;
+        if (active === 0) return "单选组“" + group + "”需要选中一条";
+        if (active > 1) return "单选组“" + group + "”只能选中一条";
+    }
+    return "";
+}
+
+function tavernGuideBlocks(guides) {
+    const list = Array.isArray(guides) ? guides : [];
+    const blocks = [];
+    for (let index = 0; index < list.length; index += 1) {
+        const guide = list[index] || {};
+        const key = guide.schemeId ? "scheme:" + guide.schemeId : "local";
+        let block = blocks[blocks.length - 1];
+        if (!block || block.key !== key) {
+            block = { key: key, local: !guide.schemeId, schemeId: guide.schemeId || "", schemeName: guide.schemeName || "", entries: [] };
+            blocks.push(block);
+        }
+        block.entries.push({ guide: guide, index: index });
+    }
+    return blocks;
+}
+
+function GuideInGameSection(props) {
+    const h = React.createElement;
+    const sessionId = props.sessionId;
+    const guides = Array.isArray(props.guides) ? props.guides : [];
+    const askConfirm = useTavernConfirm(sessionId);
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState("");
+    const [notice, setNotice] = React.useState("");
+    const [usage, setUsage] = React.useState({});
+    const [editingId, setEditingId] = React.useState("");
+    const [draft, setDraft] = React.useState(null);
+    const schemeIds = Array.from(new Set(guides.map(function (guide) { return guide && guide.schemeId; }).filter(Boolean)));
+    const schemeKey = schemeIds.join("\u0000");
+
+    async function refreshUsage() {
+        if (!schemeIds.length) { setUsage({}); return; }
+        try {
+            const result = await rpc("listGuideLibrary", {}, sessionId);
+            setUsage(result && result.usage || {});
+        } catch (_) { /* usage is informational */ }
+    }
+    React.useEffect(function () {
+        let active = true;
+        if (!schemeKey) { setUsage({}); return undefined; }
+        rpc("listGuideLibrary", {}, sessionId).then(function (result) {
+            if (active) setUsage(result && result.usage || {});
+        }).catch(function () {});
+        function onData(event) {
+            if (tavernDataChangeAffects(event, ["guide-library"], "guide-library")) void refreshUsage();
+        }
+        window.addEventListener("dsh-tavern-data-changed", onData);
+        return function () { active = false; window.removeEventListener("dsh-tavern-data-changed", onData); };
+    }, [sessionId, schemeKey]);
+
+    function activeCountOf(block) {
+        return block.schemeId && Number(usage[block.schemeId]) > 0 ? Number(usage[block.schemeId]) : 0;
+    }
+    function scopeOf(guide) { return guide && guide.schemeId ? "scheme:" + guide.schemeId : "local"; }
+    function canMove(guide, delta) {
+        const index = guides.findIndex(function (item) { return item && item.id === guide.id; });
+        const neighbor = guides[index + delta];
+        return Boolean(neighbor && scopeOf(neighbor) === scopeOf(guide));
+    }
+    async function perform(action, success, after) {
+        if (busy) return;
+        setBusy(true); setError(""); setNotice("");
+        try {
+            await action();
+            if (after) after();
+            liveTavernView.invalidate(sessionId);
+            if (success) setNotice(success);
+        } catch (err) {
+            setError(tavernGuideErrorMessage(err));
+        } finally {
+            setBusy(false);
+        }
+    }
+    function toggleEntry(guide, enabled) {
+        const shared = Boolean(guide.schemeId);
+        return perform(function () {
+            return rpc("updateGuideEntry", { id: guide.id, enabled: enabled === true }, sessionId);
+        }, shared ? "已同步共享条目。" : "");
+    }
+    function moveEntry(guide, direction) {
+        return perform(function () {
+            return rpc("moveGuide", { id: guide.id, direction: direction }, sessionId);
+        }, guide.schemeId ? "已同步方案顺序。" : "");
+    }
+    async function deleteEntry(guide) {
+        if (guide.schemeId) {
+            const count = Number(usage[guide.schemeId]) || 0;
+            if (!await askConfirm("会同步修改 Guide 库和所有使用该方案的局" + (count > 0 ? "（" + count + " 局）" : "") + "。", {
+                title: "删除共享条目？", confirmText: "删除", danger: true
+            })) return;
+        }
+        return perform(function () {
+            return rpc("deleteGuide", { id: guide.id }, sessionId);
+        }, guide.schemeId ? "已同步删除共享条目。" : "已删除本局条目。", function () {
+            if (editingId === guide.id) { setEditingId(""); setDraft(null); }
+        });
+    }
+    async function unlinkScheme(block) {
+        const count = Number(usage[block.schemeId]) || 0;
+        if (!await askConfirm("只从本局移除这组共享 Guide，不会删除 Guide 库方案或其他对局。该方案目前有 " + count + " 局使用。", {
+            title: "从本局移除共享方案？", confirmText: "从本局移除", danger: true
+        })) return;
+        return perform(function () {
+            return rpc("unlinkGuideLibrary", { schemeId: block.schemeId }, sessionId);
+        }, "已从本局移除共享方案，Guide 库与其他对局不受影响。");
+    }
+    function startEdit(guide) {
+        setEditingId(guide.id);
+        setDraft({ title: String(guide.title || ""), group: String(guide.group || ""), text: String(guide.text || "") });
+        setError(""); setNotice("");
+    }
+    function saveEdit(guide) {
+        const title = String(draft && draft.title || "").trim();
+        const group = String(draft && draft.group || "").trim();
+        const text = String(draft && draft.text || "").trim();
+        if (!text) { setError("请填写条目正文"); return; }
+        return perform(function () {
+            return rpc("updateGuideEntry", { id: guide.id, title: title, group: group, text: text }, sessionId);
+        }, guide.schemeId ? "已同步共享条目。" : "已保存本局条目。", function () {
+            setEditingId(""); setDraft(null);
+        });
+    }
+    function renderEditor(guide) {
+        const grouped = Boolean(String(guide.group || "").trim());
+        return h("div", { className: "fork-status-guide-edit" },
+            h("input", { type: "text", className: "dsh-tavern-guide-field", value: draft.title, maxLength: 60, disabled: busy,
+                placeholder: "短标题（可选）", "aria-label": "Guide 短标题", onChange: function (event) { setDraft(Object.assign({}, draft, { title: event.target.value })); } }),
+            h("input", { type: "text", className: "dsh-tavern-guide-field", value: draft.group, maxLength: 40, disabled: busy,
+                placeholder: "单选组（可选，同组只能启用一条）", "aria-label": "Guide 单选组", onChange: function (event) { setDraft(Object.assign({}, draft, { group: event.target.value })); } }),
+            h("textarea", { className: "dsh-tavern-guide-field", rows: 3, value: draft.text, maxLength: 2000, disabled: busy,
+                placeholder: groupCaption(guide), "aria-label": "Guide 正文", onChange: function (event) { setDraft(Object.assign({}, draft, { text: event.target.value })); } }),
+            h("div", { className: "dsh-tavern-guide-actions" },
+                h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy, onClick: function () { void saveEdit(guide); } }, "保存"),
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function () { setEditingId(""); setDraft(null); } }, "取消")
+            )
+        );
+    }
+    function groupCaption(guide) {
+        return String(guide.title || "").trim() || (guide.group ? "单选组：" + guide.group : "正文要求");
+    }
+    function renderEntry(guide, index) {
+        const enabled = guide.enabled !== false;
+        const grouped = Boolean(String(guide.group || "").trim());
+        const radioName = "tavern-guide-" + sessionId + "-" + (guide.schemeId || "local") + "-" + encodeURIComponent(String(guide.group || ""));
+        const editing = editingId === guide.id;
+        const control = h("input", grouped
+            ? { type: "radio", name: radioName, checked: enabled, disabled: busy || editing,
+                "aria-label": enabled ? "当前选中" : "选中此条", onChange: function () { if (!enabled) void toggleEntry(guide, true); } }
+            : { type: "checkbox", checked: enabled, disabled: busy || editing,
+                "aria-label": enabled ? "停用这条 Guide" : "启用这条 Guide", onChange: function (event) { void toggleEntry(guide, event.target.checked); } });
+        return h("div", { key: guide.id || index, className: "fork-status-guide-entry" + (enabled ? "" : " is-disabled") },
+            h("div", { className: "fork-status-guide-entry-head" },
+                h("label", { className: "fork-status-guide-enable" }, control, grouped ? (enabled ? "本组选中" : "未选中") : (enabled ? "启用" : "停用")),
+                String(guide.group || "").trim() ? h("span", { className: "fork-status-guide-tag" }, "单选组：" + guide.group) : null,
+                guide.schemeId ? h("span", { className: "fork-status-guide-tag shared" }, "共享") : null,
+                h("span", { className: "fork-status-guide-entry-tools" },
+                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, -1), title: "上移", "aria-label": "上移这条 Guide", onClick: function () { void moveEntry(guide, "up"); } }, "↑"),
+                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, 1), title: "下移", "aria-label": "下移这条 Guide", onClick: function () { void moveEntry(guide, "down"); } }, "↓"),
+                    h("button", { type: "button", disabled: busy || editing, onClick: function () { startEdit(guide); } }, "编辑"),
+                    h("button", { type: "button", disabled: busy || editing, title: guide.schemeId ? "删除共享条目" : "删除本局条目", "aria-label": "删除这条 Guide", onClick: function () { void deleteEntry(guide); } }, "删除")
+                )
+            ),
+            editing ? renderEditor(guide) : h("div", { className: "fork-status-guide-entry-body" },
+                String(guide.title || "").trim() ? h("strong", null, guide.title) : null,
+                h("p", null, guide.text)
+            )
+        );
+    }
+    const blocks = tavernGuideBlocks(guides);
+    return h("div", { className: "dsh-tavern-guide-manager", "data-guide-manager": "session" },
+        blocks.map(function (block) {
+            const used = activeCountOf(block);
+            return h("div", { key: block.key, className: "fork-status-guide-block" + (block.local ? " is-local" : " is-shared") },
+                h("div", { className: "fork-status-guide-block-head" },
+                    h("div", { className: "fork-status-guide-block-title" },
+                        block.local ? h("span", null, "本局单独条目") : h("strong", null, block.schemeName || "共享方案"),
+                        block.local ? null : h("span", { className: "fork-status-guide-tag shared" }, "共享"),
+                        block.local ? null : h("span", { className: "fork-status-guide-block-meta" }, used > 0 ? used + " 局使用" : "同步所有使用对局")
+                    ),
+                    block.local ? null : h("div", { className: "fork-status-guide-block-actions" },
+                        h("button", { type: "button", disabled: busy, onClick: props.openGuideLibrary }, "打开 Guide 库 ↗"),
+                        h("button", { type: "button", disabled: busy, onClick: function () { void unlinkScheme(block); } }, "从本局移除")
+                    )
+                ),
+                block.entries.map(function (item) { return renderEntry(item.guide, item.index); })
+            );
+        }),
+        error ? h("p", { role: "alert", className: "fork-status-guide-error" }, error) : null,
+        notice ? h("p", { role: "status", className: "fork-status-guide-notice" }, notice) : null
+    );
+}
+
+function GuideLibraryTab(props) {
+    const h = React.createElement;
+    const sessionId = props.scope && props.scope.sessionId;
+    const askConfirm = useTavernConfirm(sessionId);
+    const [items, setItems] = React.useState(null);
+    const [usage, setUsage] = React.useState({});
+    const [editing, setEditing] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    const [error, setError] = React.useState("");
+    const [notice, setNotice] = React.useState("");
+
+    async function refresh() {
+        setError("");
+        try {
+            const result = await rpc("listGuideLibrary", {}, sessionId);
+            setItems(Array.isArray(result && result.items) ? result.items : []);
+            setUsage(result && result.usage || {});
+        } catch (err) { setError(tavernGuideErrorMessage(err)); }
+    }
+    React.useEffect(function () {
+        void refresh();
+        const onData = function (event) { if (tavernDataChangeAffects(event, ["guide-library"], "guide-library")) void refresh(); };
+        window.addEventListener("dsh-tavern-data-changed", onData);
+        return function () { window.removeEventListener("dsh-tavern-data-changed", onData); };
+    }, [sessionId]);
+
+    const draftJson = editing ? JSON.stringify({ name: editing.name, entries: editing.entries }) : "";
+    const originalJson = editing ? JSON.stringify({ name: editing.originalName, entries: editing.originalEntries }) : "";
+    const dirty = Boolean(editing && draftJson !== originalJson);
+    const validation = editing ? tavernGuideDraftValidation(editing.name, editing.entries) : "";
+
+    function updateEntries(updater) {
+        setEditing(function (current) {
+            if (!current) return current;
+            return Object.assign({}, current, { entries: updater(tavernGuideCloneDraftEntries(current.entries)) });
+        });
+        setNotice(""); setError("");
+    }
+    async function discardEditing() {
+        if (!editing) return true;
+        if (dirty && !await askConfirm("当前方案有未保存的修改，放弃后不会保留。", { title: "放弃未保存的修改？", confirmText: "放弃修改", danger: true })) return false;
+        setEditing(null); setError(""); setNotice("");
+        return true;
+    }
+    function createDraft() {
+        void (async function () {
+            if (!await discardEditing()) return;
+            const blank = { id: tavernGuideClientId(), title: "", text: "", enabled: true, group: "", createdAt: Date.now() };
+            setEditing({ id: "", originalName: "", originalEntries: [], name: "", entries: [blank] });
+            setError(""); setNotice("");
+        })();
+    }
+    function editItem(item) {
+        void (async function () {
+            if (!await discardEditing()) return;
+            const entries = tavernGuideCloneDraftEntries(item.entries);
+            setEditing({ id: item.id, original: item, originalName: item.name, originalEntries: tavernGuideCloneDraftEntries(item.entries), name: item.name, entries: entries });
+            setError(""); setNotice("");
+        })();
+    }
+    async function saveEditing() {
+        if (!editing || busy) return;
+        const validationError = tavernGuideDraftValidation(editing.name, editing.entries);
+        if (validationError) { setError(validationError); return; }
+        const entries = tavernGuideCloneDraftEntries(editing.entries).map(function (entry) {
+            return Object.assign({}, entry, { title: entry.title.trim(), text: entry.text.trim(), group: entry.group.trim() });
+        });
+        setBusy(true); setError(""); setNotice("");
+        try {
+            let result;
+            if (editing.id) {
+                result = await rpc("updateGuideLibrary", { id: editing.id, expected: editing.original, name: editing.name.trim(), entries: entries }, sessionId);
+                setNotice(result && result.failed > 0
+                    ? "已保存，但有 " + result.failed + " 个对局未能同步，请稍后再次保存以重试同步。"
+                    : (result && result.affected > 0 ? "已保存，并同步更新 " + result.affected + " 个使用该方案的对局。" : "已保存。"));
+            } else {
+                result = await rpc("createGuideLibrary", { name: editing.name.trim(), entries: entries }, sessionId);
+                setNotice("已创建共享方案。");
+            }
+            setEditing(null);
+            await refresh();
+            if (sessionId) liveTavernView.invalidate(sessionId);
+            notifyTavernDataChanged(["guide-library"], "guide-library");
+        } catch (err) { setError(tavernGuideErrorMessage(err)); }
+        finally { setBusy(false); }
+    }
+    async function loadItem(item) {
+        if (busy) return;
+        setBusy(true); setError(""); setNotice("");
+        try {
+            await rpc("loadGuideLibrary", { id: item.id }, sessionId);
+            if (sessionId) liveTavernView.invalidate(sessionId);
+            await refresh();
+            notifyTavernDataChanged(["guide-library"], "guide-library");
+            setNotice("已加载到本局，并与 Guide 库及所有使用该方案的对局共享。");
+        } catch (err) { setError(tavernGuideErrorMessage(err)); }
+        finally { setBusy(false); }
+    }
+    async function removeItem(item) {
+        if (busy) return;
+        const count = Number(usage[item.id]) || 0;
+        const message = count > 0
+            ? "有 " + count + " 个对局正在使用该方案。删除后会从这些对局移除整个方案条目，对局中的其他 Guide 不受影响。"
+            : "删除后不可恢复；已经手动复制为本局 Guide 的内容不受影响。";
+        if (!await askConfirm(message, { title: "删除 Guide 方案“" + item.name + "”？", confirmText: "删除", danger: true })) return;
+        setBusy(true); setError(""); setNotice("");
+        try {
+            await rpc("deleteGuideLibrary", { id: item.id, expected: item }, sessionId);
+            setEditing(null);
+            await refresh();
+            if (sessionId) liveTavernView.invalidate(sessionId);
+            notifyTavernDataChanged(["guide-library"], "guide-library");
+            setNotice(count > 0 ? "已删除方案，并从 " + count + " 个对局移除了方案条目。" : "已删除方案。");
+        } catch (err) { setError(tavernGuideErrorMessage(err)); }
+        finally { setBusy(false); }
+    }
+
+    function renderLibraryEditor() {
+        const groupNames = Array.from(new Set(editing.entries.map(function (entry) { return entry.group.trim(); }).filter(Boolean)));
+        const groupListId = "dsh-tavern-guide-groups-" + (editing.id || "new");
+        return h("section", { className: "dsh-tavern-guide-library dsh-tavern-guide-library-editing" },
+            h("div", { className: "dsh-tavern-guide-heading" }, h("h3", null, editing.id ? "编辑方案" : "新建方案")),
+            h("p", { className: "dsh-tavern-settings-desc" }, "保存后会同步到所有加载该方案的对局。打开同组中任意一条，其余条目会自动关闭；同组不能全部关闭。"),
+            h("label", { className: "dsh-tavern-guide-field-label" }, "方案名称",
+                h("input", { type: "text", className: "dsh-tavern-guide-field", value: editing.name, maxLength: 80, disabled: busy,
+                    onChange: function (event) { setEditing(Object.assign({}, editing, { name: event.target.value })); setError(""); setNotice(""); } })),
+            h("datalist", { id: groupListId }, groupNames.map(function (group) { return h("option", { key: group, value: group }); })),
+            editing.entries.map(function (entry, index) {
+                const grouped = Boolean(entry.group.trim());
+                const radioName = "tavern-guide-draft-" + (editing.id || "new") + "-" + encodeURIComponent(entry.group);
+                const toggle = h("input", grouped
+                    ? { type: "radio", name: radioName, checked: entry.enabled !== false, disabled: busy,
+                        onChange: function () { updateEntries(function (current) { return tavernGuideToggleDraft(current, entry.id, true); }); } }
+                    : { type: "checkbox", checked: entry.enabled !== false, disabled: busy,
+                        onChange: function (event) { const checked = event.target.checked; updateEntries(function (current) { return tavernGuideToggleDraft(current, entry.id, checked); }); } });
+                return h("div", { key: entry.id, className: "dsh-tavern-guide-edit-entry" + (entry.enabled === false ? " is-disabled" : "") },
+                    h("div", { className: "dsh-tavern-guide-edit-entry-head" },
+                        h("span", { className: "dsh-tavern-guide-entry-number" }, "条目 " + (index + 1)),
+                        h("label", { className: "dsh-tavern-guide-enable" }, toggle, grouped ? (entry.enabled === false ? "本组未选中" : "本组选中") : (entry.enabled === false ? "已停用" : "启用")),
+                        h("span", { className: "dsh-tavern-guide-edit-tools" },
+                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || index === 0, "aria-label": "上移条目", onClick: function () { updateEntries(function (current) { return tavernGuideSwapDraft(current, index, -1); }); } }, "↑ 上移"),
+                            h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || index === editing.entries.length - 1, "aria-label": "下移条目", onClick: function () { updateEntries(function (current) { return tavernGuideSwapDraft(current, index, 1); }); } }, "↓ 下移"),
+                            h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy, onClick: function () { updateEntries(function (current) { return tavernGuideRemoveDraft(current, entry.id); }); } }, "删除")
+                        )
+                    ),
+                    h("label", { className: "dsh-tavern-guide-field-label" }, "短标题（可选）",
+                        h("input", { type: "text", className: "dsh-tavern-guide-field", value: entry.title, maxLength: 60, disabled: busy,
+                            placeholder: "例如：第一人称", onChange: function (event) { const value = event.target.value; updateEntries(function (current) { return current.map(function (item) { return item.id === entry.id ? Object.assign({}, item, { title: value }) : item; }); }); } })),
+                    h("label", { className: "dsh-tavern-guide-field-label" }, "单选组（可选）",
+                        h("input", { type: "text", className: "dsh-tavern-guide-field", value: entry.group, maxLength: 40, disabled: busy, list: groupListId,
+                            placeholder: "填相同组名即互斥，例如：人称", onChange: function (event) { const value = event.target.value; updateEntries(function (current) { return tavernGuideAssignGroup(current, entry.id, value); }); } })),
+                    grouped ? h("p", { className: "dsh-tavern-guide-field-hint" }, "单选组：" + entry.group.trim() + "，同组只保留一条选中。") : null,
+                    h("label", { className: "dsh-tavern-guide-field-label" }, "正文要求",
+                        h("textarea", { className: "dsh-tavern-guide-field", rows: 3, value: entry.text, maxLength: 2000, disabled: busy,
+                            placeholder: "写一条给模型的要求，例如：正文统一采用第一人称。", onChange: function (event) { const value = event.target.value; updateEntries(function (current) { return current.map(function (item) { return item.id === entry.id ? Object.assign({}, item, { text: value }) : item; }); }); } })),
+                    h("span", { className: "dsh-tavern-guide-char-count" }, entry.text.length + "/2000 字")
+                );
+            }),
+            h("div", { className: "dsh-tavern-guide-actions" },
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || editing.entries.length >= 20, onClick: function () {
+                    updateEntries(function (current) { return current.concat([{ id: tavernGuideClientId(), title: "", text: "", enabled: true, group: "", createdAt: Date.now() }]); });
+                } }, "添加条目"),
+                h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(validation), onClick: function () { void saveEditing(); } }, busy ? "保存中…" : "保存方案"),
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function () { void discardEditing(); } }, "取消")
+            ),
+            validation ? h("p", { className: "dsh-tavern-guide-field-hint" }, validation) : null
+        );
+    }
+
+    function renderItem(item) {
+        const count = Number(usage[item.id]) || 0;
+        const active = item.entries.filter(function (entry) { return entry.enabled !== false; }).length;
+        return h("section", { key: item.id, className: "dsh-tavern-guide-library" },
+            h("div", { className: "dsh-tavern-guide-heading" },
+                h("h3", null, item.name),
+                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 启用 " + active + " 条" + (count > 0 ? " · " + count + " 局共享" : ""))
+            ),
+            h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry) {
+                return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
+                    h("div", { className: "dsh-tavern-guide-entry-header" },
+                        h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "停用" : "启用"),
+                        String(entry.title || "").trim() ? h("strong", null, entry.title) : null,
+                        String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null
+                    ),
+                    h("p", { className: "dsh-tavern-guide-text" }, entry.text)
+                );
+            })),
+            h("div", { className: "dsh-tavern-guide-actions" },
+                h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing) || !sessionId, onClick: function () { void loadItem(item); } }, "加载到本局"),
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), onClick: function () { editItem(item); } }, "编辑方案"),
+                h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy || Boolean(editing), onClick: function () { void removeItem(item); } }, "删除方案")
+            )
+        );
+    }
+
+    return h("div", { className: "dsh-tavern-user-profile" },
+        h("div", { className: "dsh-tavern-status-head" },
+            h("div", { className: "dsh-tavern-status-title" }, "Guide 库"),
+            h("div", { className: "dsh-tavern-guide-library-top-actions" },
+                h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing), onClick: createDraft }, "新建方案"),
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function () { void refresh(); } }, "刷新")
+            )
+        ),
+        h("div", { className: "dsh-tavern-user-profile-body" },
+            h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会持续参与正文、候选项与后台变量结算。库里保存的是共享方案：编辑、开关、排序和删除会同步到加载该方案的所有对局；停用的条目不再进入提示词。"),
+            error ? h("p", { role: "alert", className: "dsh-tavern-guide-error" }, error) : null,
+            notice ? h("p", { role: "status", className: "dsh-tavern-guide-notice" }, notice) : null,
+            editing ? renderLibraryEditor() : null,
+            items === null
+                ? h(PanelLoading, { label: "正在读取 Guide 库…" })
+                : !items.length
+                    ? (editing ? null : h(EmptyState, { noun: "方案" }))
+                    : items.map(renderItem)
+        )
+    );
+}

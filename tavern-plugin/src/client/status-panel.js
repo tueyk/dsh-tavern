@@ -99,6 +99,8 @@ function StatusPanelView(p) {
     // 手机输入法在按键归属期给 keyCode 229（部分 WebKit 还会先结束 composition），回车因此可能永远对不上：
     // 这里是快捷键，不是唯一入口，输入框旁常驻的「添加」按钮才是手机上的保存路径。
     const guideDraftText = String(p.guideDraft === undefined || p.guideDraft === null ? "" : p.guideDraft).trim();
+    const activeGuideCount = guides.filter(function (guide) { return guide && guide.enabled !== false; }).length;
+    const hasSharedGuide = guides.some(function (guide) { return Boolean(guide && guide.schemeId); });
     function onGuideKey(event) {
         const native = event.nativeEvent || event;
         if (native.isComposing || event.isComposing || event.keyCode === 229) return;
@@ -141,21 +143,17 @@ function StatusPanelView(p) {
                 openStoryGraph: function () { p.props.openStyleTab("dsh-tavern:story-graph", { mode: "live" }); }
             }),
 
-            section("guide", "Guide", h("span", { className: "fork-status-count", title: (globalThis.__dshTavernT?.("statusPanel.1cf4ff4c") ?? "Guide 会注入之后的正文、候选与变量结算") }, guides.length ? String(guides.length) : ""),
+            section("guide", "Guide", h("span", { className: "fork-status-count", title: (globalThis.__dshTavernT?.("statusPanel.1cf4ff4c") ?? "Guide 会注入之后的正文、候选与变量结算") }, guides.length ? activeGuideCount + "/" + guides.length : ""),
                 h(React.Fragment, null,
-                    guides.length ? h("ul", { className: "fork-status-guides" }, guides.map(function (guide, index) {
-                        return h("li", { key: guide.id || index },
-                            h("span", null, guide.text),
-                            h("button", { type: "button", "aria-label": (globalThis.__dshTavernT?.("statusPanel.88bb72e6") ?? "删除这条指引"), title: (globalThis.__dshTavernT?.("common.3755f56f") ?? "删除"), disabled: p.guideBusy, onClick: function () { p.removeGuide(guide, index); } }, "×"));
-                    })) : null,
+                    guides.length ? h(GuideInGameSection, { sessionId: p.props.sessionId, guides: guides, openGuideLibrary: function () { p.props.openStyleTab("dsh-tavern:guide-library"); } }) : null,
                     h("div", { className: "dsh-tavern-status-resource-links fork-status-guide-links" },
                         h("button", { type: "button", onClick: () => p.props.openStyleTab("dsh-tavern:guide-library") }, (globalThis.__dshTavernT?.("statusPanel.3c342613") ?? "打开 Guide 库 ↗")),
-                        h("button", { type: "button", disabled: p.guideBusy || !guides.length, onClick: p.saveGuideLibrary }, (globalThis.__dshTavernT?.("statusPanel.f6e87aba") ?? "保存到 Guide 库"))),
+                        h("button", { type: "button", disabled: p.guideBusy || !guides.length || hasSharedGuide, title: hasSharedGuide ? "本局含共享方案，请直接在 Guide 库中新建或管理方案" : "把本局单独的 Guide 保存为共享方案", onClick: p.saveGuideLibrary }, (globalThis.__dshTavernT?.("statusPanel.f6e87aba") ?? "保存到 Guide 库"))),
                     p.guideNotice ? h("p", { role: "status" }, p.guideNotice) : null,
                     h("div", { className: "fork-status-guide-row" },
                         h(TextArea, { className: "fork-status-guide-input", inputRef: p.guideInputRef, "aria-label": (globalThis.__dshTavernT?.("statusPanel.1c50c143") ?? "新 Guide 内容"), rows: 1, maxLength: 2000, value: p.guideDraft, disabled: p.guideBusy,
                             enterKeyHint: "done",
-                            placeholder: guides.length ? (globalThis.__dshTavernT?.("statusPanel.14731a9c") ?? "继续添加…") : (globalThis.__dshTavernT?.("statusPanel.0fc6b81c") ?? "写一条正文要求，例如：多写心理活动，对话不超过三句"),
+                            placeholder: hasSharedGuide ? "添加仅本局的 Guide…" : guides.length ? (globalThis.__dshTavernT?.("statusPanel.14731a9c") ?? "继续添加…") : (globalThis.__dshTavernT?.("statusPanel.0fc6b81c") ?? "写一条正文要求，例如：多写心理活动，对话不超过三句"),
                             onChange: function (text) { p.setGuideDraft(text); }, onKeyDown: onGuideKey }),
                         // 回车保存是桌面快捷键；手机输入法吞掉回车时，这一条是唯一可靠的保存入口。
                         h("button", { type: "button", className: "fork-status-guide-save", disabled: p.guideBusy || !guideDraftText, onClick: function () { p.addGuide(); } },

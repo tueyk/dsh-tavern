@@ -4067,6 +4067,40 @@ html.dsh-tavern-hide-process [data-dsh-fork-session="play"] [data-chat-flow-kind
 .dsh-tavern-guide-editor > div:not(.dsh-tavern-guide-actions) { padding: 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
 .dsh-tavern-guide-editor .dsh-tavern-guide-actions { flex-wrap: wrap; margin: 0; }
 .dsh-tavern-guide-library .dsh-tavern-guide-actions > button { flex-basis: 90px; }
+.dsh-tavern-guide-library-top-actions { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.dsh-tavern-guide-library-heading-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.dsh-tavern-guide-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.dsh-tavern-guide-heading h3 { margin: 0; }
+.dsh-tavern-guide-library-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dsh-tavern-guide-entries { display: grid; gap: 8px; padding: 0; margin: 10px 0; list-style: none; }
+.dsh-tavern-guide-entry { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover)); }
+.dsh-tavern-guide-entry.is-disabled { opacity: .62; }
+.dsh-tavern-guide-entry-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.dsh-tavern-guide-entry-header strong { font-weight: 600; overflow-wrap: anywhere; }
+.dsh-tavern-guide-status { padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 18px; }
+.dsh-tavern-guide-tag { display: inline-block; padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
+.dsh-tavern-guide-entry .dsh-tavern-guide-text { margin: 0; padding: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; line-height: 1.6; background: transparent; }
+.dsh-tavern-guide-library-editing { display: grid; gap: 12px; }
+.dsh-tavern-guide-field-label { display: grid; gap: 4px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+.dsh-tavern-guide-field { box-sizing: border-box; width: 100%; padding: 7px 9px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-primary); font: 13px/1.5 inherit; }
+.dsh-tavern-guide-field:focus { outline: none; border-color: var(--dsw-alias-brand-primary, #6b8afd); }
+textarea.dsh-tavern-guide-field { resize: vertical; min-height: 72px; }
+.dsh-tavern-guide-field-hint { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
+.dsh-tavern-guide-edit-entry { display: grid; gap: 9px; padding: 10px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 10px; }
+.dsh-tavern-guide-edit-entry.is-disabled { opacity: .7; }
+.dsh-tavern-guide-edit-entry-head { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.dsh-tavern-guide-entry-number { font-size: 12px; font-weight: 600; color: var(--dsw-alias-label-secondary); }
+.dsh-tavern-guide-enable { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; cursor: pointer; }
+.dsh-tavern-guide-edit-tools { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
+.dsh-tavern-guide-edit-tools .dsh-tavern-btn { min-height: 28px; padding: 3px 8px; font-size: 12px; }
+.dsh-tavern-guide-char-count { justify-self: end; color: var(--dsw-alias-label-secondary); font-size: 11px; }
+.dsh-tavern-guide-error { margin: 0; color: var(--dsw-alias-error, #d9534f); font-size: 13px; overflow-wrap: anywhere; }
+.dsh-tavern-guide-notice { margin: 0; color: var(--dsw-alias-label-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.dsh-tavern-guide-library .dsh-tavern-guide-actions { flex-wrap: wrap; }
+@media (max-width: 640px) {
+    .dsh-tavern-guide-edit-tools { margin-left: 0; }
+    .dsh-tavern-guide-library .dsh-tavern-guide-actions > button { flex: 1 1 auto; }
+}
 /* Global defaults share the surrounding configuration cards and row insets. */
 .dsh-tavern-global-defaults .dsh-local-section { margin: 0; padding: 20px; gap: 16px; border-radius: 14px; background: var(--dsw-specific-sidebar-fill); }
 .dsh-tavern-global-defaults .dsh-tavern-background-task { padding: 12px 0; gap: 20px; }

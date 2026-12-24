@@ -998,6 +998,23 @@ export async function apply(ctx, config) {
     catch (error) { console.warn('dsh-tavern: 会话摘要索引同步失败，将在下次启动修复:', str(error && error.message || error)) }
   }
   const deletedChatIds = new Set()
+  async function listAllChatIds() {
+    return [...new Set((await readdir(path.join(dataRoot, 'chats'), { withFileTypes: true }).catch(() => []))
+      .map(entry => entry.isDirectory() ? entry.name : entry.name.endsWith('.json') ? entry.name.slice(0, -5) : '')
+      .filter(id => id.startsWith('chat-') && !deletedChatIds.has(id)))]
+  }
+  async function listLinkedGuideChats() {
+    const rows = []
+    for (const chatId of await listAllChatIds()) {
+      try {
+        const selected = await chatPersistence.readSlice(chatId, [], ['sessionId', 'guides'])
+        const chat = selected?.chat
+        if (!chat || !Array.isArray(chat.guides) || !chat.guides.length) continue
+        rows.push({ chatId, sessionId: str(chat.sessionId), guides: chat.guides })
+      } catch {}
+    }
+    return rows
+  }
   const { write: writeChat, writeHeader: writeChatHeader, update: updateChat, patch: patchChat, writeRaw: rawWriteChat, updateHeader: updateChatHeader } = createChatWrites({
     persistence: chatPersistence,
     isDeleted: id => deletedChatIds.has(id),
@@ -1173,9 +1190,7 @@ export async function apply(ctx, config) {
   })
   const saveMaintenance = createSaveMaintenance({
     chats: chatJournalStore, requestLog: modelRequestLog, recallLog: worldbookRecallLog, store: profileData, coldVisits: RELAYOUT_COLD_VISITS,
-    listChatIds: async () => [...new Set((await readdir(path.join(dataRoot, 'chats'), { withFileTypes: true }).catch(() => []))
-      .map(entry => entry.isDirectory() ? entry.name : entry.name.endsWith('.json') ? entry.name.slice(0, -5) : '')
-      .filter(id => id.startsWith('chat-') && !deletedChatIds.has(id)))],
+    listChatIds: listAllChatIds,
     isIdle: async chatId => {
       if (deletedChatIds.has(chatId)) return false
       const state = await taskStateReader.read(chatId).catch(() => null)
@@ -2352,7 +2367,7 @@ export async function apply(ctx, config) {
   async function listTavernSessions() {
     return await conversationRegistry.list()
   }
-  const conversationGuides = createConversationGuides({ chats: { forSession: chatForSession, update: updateChat }, library: guideLibrary, isPlay: chat => groupOfMode(chat.mode) === 'play' })
+  const conversationGuides = createConversationGuides({ chats: { forSession: chatForSession, update: updateChat, listLinked: listLinkedGuideChats }, library: guideLibrary, isPlay: chat => groupOfMode(chat.mode) === 'play' })
   async function setPlayerName(sessionId, userName) {
     const name = await conversationInitialization.setPlayerName(sessionId, userName)
     sessionSignals.publish(sessionId, { kind: 'tavern-state', version: 'player-name:' + Date.now() + ':' + Math.random().toString(36).slice(2) })
@@ -3110,7 +3125,7 @@ export async function apply(ctx, config) {
     }),
     createResourceHandlers({
       agentRegistry, bindScript, boundScriptActivation, chatForSession, chatHeaderForSession, ctx, dataRoot, deletePreset, deleteResource,
-      deleteScript, exportSettingsBundle, fileResources, groupOfMode, guideLibrary, importPreset, importScript,
+      deleteScript, exportSettingsBundle, fileResources, groupOfMode, conversationGuides, importPreset, importScript,
       importSettingsBundle, importSource, listTavernResources, presetLibrary, previewPreset, readChat, readChatCard, readScript,
       readTavernSettings, renameResource, resourceGraph, runtimePresets, scriptContinuity, scriptNavigation, scriptOrganization, sessionActivity,
       skillImportFiles, str, tavernSkills, updateChat, updateTavernSettings, worldBooks,

@@ -5931,7 +5931,7 @@
   "playControls.adb4e9f4": "收起操作栏",
   "playControls.ae0ff58f": "候选项操作",
   "playControls.b48c811e": "这一轮还在收尾，结束后才能重新生成",
-  "playControls.b4a13eae": "已保存到Guide 库，本局 Guide保持不变。",
+  "playControls.b4a13eae": "已保存为共享方案；之后修改会同步到所有使用该方案的对局。",
   "playControls.beb0487e": "暂无可回退轮次",
   "playControls.bf751ce1": "正在读取剧情与变量…",
   "playControls.bf80aaff": "候选生成未完成",
