@@ -134,6 +134,7 @@ function GuideInGameSection(props) {
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [usage, setUsage] = React.useState({});
+    const [cardUsage, setCardUsage] = React.useState({});
     const [editingId, setEditingId] = React.useState("");
     const [draft, setDraft] = React.useState(null);
     const [expandedIds, setExpandedIds] = React.useState({});
@@ -141,17 +142,18 @@ function GuideInGameSection(props) {
     const schemeKey = schemeIds.join("\u0000");
 
     async function refreshUsage() {
-        if (!schemeIds.length) { setUsage({}); return; }
+        if (!schemeIds.length) { setUsage({}); setCardUsage({}); return; }
         try {
             const result = await rpc("listGuideLibrary", {}, sessionId);
             setUsage(result && result.usage || {});
+            setCardUsage(result && result.cardUsage || {});
         } catch (_) { /* usage is informational */ }
     }
     React.useEffect(function () {
         let active = true;
-        if (!schemeKey) { setUsage({}); return undefined; }
+        if (!schemeKey) { setUsage({}); setCardUsage({}); return undefined; }
         rpc("listGuideLibrary", {}, sessionId).then(function (result) {
-            if (active) setUsage(result && result.usage || {});
+            if (active) { setUsage(result && result.usage || {}); setCardUsage(result && result.cardUsage || {}); }
         }).catch(function () {});
         function onData(event) {
             if (tavernDataChangeAffects(event, ["guide-library"], "guide-library")) void refreshUsage();
@@ -160,8 +162,11 @@ function GuideInGameSection(props) {
         return function () { active = false; window.removeEventListener("dsh-tavern-data-changed", onData); };
     }, [sessionId, schemeKey]);
 
-    function activeCountOf(block) {
+    function activeGameCountOf(block) {
         return block.schemeId && Number(usage[block.schemeId]) > 0 ? Number(usage[block.schemeId]) : 0;
+    }
+    function activeCardCountOf(block) {
+        return block.schemeId && Number(cardUsage[block.schemeId]) > 0 ? Number(cardUsage[block.schemeId]) : 0;
     }
     function scopeOf(guide) { return guide && guide.schemeId ? "scheme:" + guide.schemeId : "local"; }
     function canMove(guide, delta) {
@@ -187,17 +192,18 @@ function GuideInGameSection(props) {
         const shared = Boolean(guide.schemeId);
         return perform(function () {
             return rpc("updateGuideEntry", { id: guide.id, enabled: enabled === true }, sessionId);
-        }, shared ? "已同步共享条目。" : "");
+        }, shared ? "已更新此角色卡的开关。" : "");
     }
     function moveEntry(guide, direction) {
         return perform(function () {
             return rpc("moveGuide", { id: guide.id, direction: direction }, sessionId);
-        }, guide.schemeId ? "已同步方案顺序。" : "");
+        }, guide.schemeId ? "已同步共享方案的顺序。" : "");
     }
     async function deleteEntry(guide) {
         if (guide.schemeId) {
             const count = Number(usage[guide.schemeId]) || 0;
-            if (!await askConfirm("会同步修改 Guide 库和所有使用该方案的局" + (count > 0 ? "（" + count + " 局）" : "") + "。", {
+            const cards = Number(cardUsage[guide.schemeId]) || 0;
+            if (!await askConfirm("会同步修改 Guide 库和所有使用该方案的" + (cards > 0 || count > 0 ? "角色卡（" + (cards > 0 ? cards + " 张卡" : "") + (cards > 0 && count > 0 ? "、" : "") + (count > 0 ? count + " 局" : "") + "）" : "对局") + "。", {
                 title: "删除共享条目？", confirmText: "删除", danger: true
             })) return;
         }
@@ -209,7 +215,8 @@ function GuideInGameSection(props) {
     }
     async function unlinkScheme(block) {
         const count = Number(usage[block.schemeId]) || 0;
-        if (!await askConfirm("只从本局移除这组共享 Guide，不会删除 Guide 库方案或其他对局。该方案目前有 " + count + " 局使用。", {
+        const cards = Number(cardUsage[block.schemeId]) || 0;
+        if (!await askConfirm("只从本局移除这组共享 Guide，不会删除 Guide 库方案或其他对局。该方案目前被 " + (cards > 0 ? cards + " 张卡" : count + " 局") + "使用。", {
             title: "从本局移除共享方案？", confirmText: "从本局移除", danger: true
         })) return;
         return perform(function () {
@@ -261,19 +268,19 @@ function GuideInGameSection(props) {
         const expanded = Boolean(expandedIds[guide.id]);
         const bodyLength = String(guide.text || "").length;
         const control = h("input", grouped
-            ? { type: "radio", name: radioName, checked: enabled, disabled: busy || editing,
+            ? { type: "radio", name: radioName, checked: enabled, disabled: busy || editing, title: guide.schemeId ? "此选择由同一角色卡的所有对局共用" : undefined,
                 "aria-label": enabled ? "当前选中" : "选中此条", onChange: function () { if (!enabled) void toggleEntry(guide, true); } }
-            : { type: "checkbox", checked: enabled, disabled: busy || editing,
+            : { type: "checkbox", checked: enabled, disabled: busy || editing, title: guide.schemeId ? "此开关由同一角色卡的所有对局共用" : undefined,
                 "aria-label": enabled ? "停用这条 Guide" : "启用这条 Guide", onChange: function (event) { void toggleEntry(guide, event.target.checked); } });
         return h("div", { key: guide.id || index, className: "fork-status-guide-entry" + (enabled ? "" : " is-disabled") },
             h("div", { className: "fork-status-guide-entry-head" },
-                h("label", { className: "fork-status-guide-enable" }, control, grouped ? (enabled ? "本组选中" : "未选中") : (enabled ? "启用" : "停用")),
+                h("label", { className: "fork-status-guide-enable", title: guide.schemeId ? "开关和单选按角色卡保存，同一张卡的所有对局共用" : undefined }, control, grouped ? (enabled ? "本组选中" : "未选中") : (enabled ? "启用" : "停用")),
                 String(guide.group || "").trim() ? h("span", { className: "fork-status-guide-tag" }, "单选组：" + guide.group) : null,
                 guide.schemeId ? h("span", { className: "fork-status-guide-tag shared" }, "共享") : null,
                 h("span", { className: "fork-status-guide-entry-tools" },
-                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, -1), title: "上移", "aria-label": "上移这条 Guide", onClick: function () { void moveEntry(guide, "up"); } }, "↑"),
-                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, 1), title: "下移", "aria-label": "下移这条 Guide", onClick: function () { void moveEntry(guide, "down"); } }, "↓"),
-                    h("button", { type: "button", disabled: busy || editing, onClick: function () { startEdit(guide); } }, "编辑"),
+                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, -1), title: guide.schemeId ? "上移（方案顺序同步到所有使用对局）" : "上移", "aria-label": "上移这条 Guide", onClick: function () { void moveEntry(guide, "up"); } }, "↑"),
+                    h("button", { type: "button", disabled: busy || editing || !canMove(guide, 1), title: guide.schemeId ? "下移（方案顺序同步到所有使用对局）" : "下移", "aria-label": "下移这条 Guide", onClick: function () { void moveEntry(guide, "down"); } }, "↓"),
+                    h("button", { type: "button", disabled: busy || editing, title: guide.schemeId ? "编辑共享条目会同步到所有使用该方案的对局；只改本卡内容请复制方案" : "编辑本局条目", onClick: function () { startEdit(guide); } }, "编辑"),
                     h("button", { type: "button", disabled: busy || editing, title: guide.schemeId ? "删除共享条目" : "删除本局条目", "aria-label": "删除这条 Guide", onClick: function () { void deleteEntry(guide); } }, "删除")
                 )
             ),
@@ -290,13 +297,14 @@ function GuideInGameSection(props) {
     const blocks = tavernGuideBlocks(guides);
     return h("div", { className: "dsh-tavern-guide-manager", "data-guide-manager": "session" },
         blocks.map(function (block) {
-            const used = activeCountOf(block);
+            const used = activeGameCountOf(block);
+            const cards = activeCardCountOf(block);
             return h("div", { key: block.key, className: "fork-status-guide-block" + (block.local ? " is-local" : " is-shared") },
                 h("div", { className: "fork-status-guide-block-head" },
                     h("div", { className: "fork-status-guide-block-title" },
                         block.local ? h("span", null, "本局单独条目") : h("strong", null, block.schemeName || "共享方案"),
-                        block.local ? null : h("span", { className: "fork-status-guide-tag shared" }, "共享"),
-                        block.local ? null : h("span", { className: "fork-status-guide-block-meta" }, used > 0 ? used + " 局使用" : "同步所有使用对局")
+                        block.local ? null : h("span", { className: "fork-status-guide-tag shared" }, "内容共享"),
+                        block.local ? null : h("span", { className: "fork-status-guide-block-meta" }, (cards > 0 || used > 0 ? (cards > 0 ? cards + " 张卡" : used + " 局") + "使用 · " : "") + "开关随角色卡")
                     ),
                     block.local ? null : h("div", { className: "fork-status-guide-block-actions" },
                         h("button", { type: "button", disabled: busy, onClick: props.openGuideLibrary }, "打开 Guide 库 ↗"),
@@ -317,6 +325,7 @@ function GuideLibraryTab(props) {
     const askConfirm = useTavernConfirm(sessionId);
     const [items, setItems] = React.useState(null);
     const [usage, setUsage] = React.useState({});
+    const [cardUsage, setCardUsage] = React.useState({});
     const [editing, setEditing] = React.useState(null);
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState("");
@@ -329,6 +338,7 @@ function GuideLibraryTab(props) {
             const result = await rpc("listGuideLibrary", {}, sessionId);
             setItems(Array.isArray(result && result.items) ? result.items : []);
             setUsage(result && result.usage || {});
+            setCardUsage(result && result.cardUsage || {});
         } catch (err) { setError(tavernGuideErrorMessage(err)); }
     }
     React.useEffect(function () {
@@ -398,8 +408,8 @@ function GuideLibraryTab(props) {
             if (editing.id) {
                 result = await rpc("updateGuideLibrary", { id: editing.id, expected: editing.original, name: editing.name.trim(), entries: entries }, sessionId);
                 setNotice(result && result.failed > 0
-                    ? "已保存，但有 " + result.failed + " 个对局未能同步，请稍后再次保存以重试同步。"
-                    : (result && result.affected > 0 ? "已保存，并同步更新 " + result.affected + " 个使用该方案的对局。" : "已保存。"));
+                    ? "已保存，但有 " + result.failed + " 个对局未能同步内容，请稍后再次保存以重试同步。"
+                    : (result && result.affected > 0 ? "已保存，正文和结构已同步到 " + result.affected + " 个对局。" : "已保存。"));
             } else {
                 result = await rpc("createGuideLibrary", { name: editing.name.trim(), entries: entries }, sessionId);
                 setNotice("已创建共享方案。");
@@ -420,15 +430,28 @@ function GuideLibraryTab(props) {
             if (sessionId) liveTavernView.invalidate(sessionId);
             await refresh();
             notifyTavernDataChanged(["guide-library"], "guide-library");
-            setNotice("已加载到本局，并与 Guide 库及所有使用该方案的对局共享。");
+            setNotice("已加载到本局；正文和结构随 Guide 库同步，开关按角色卡保存。");
+        } catch (err) { setError(tavernGuideErrorMessage(err)); }
+        finally { setBusy(false); }
+    }
+    async function duplicateItem(item) {
+        if (busy) return;
+        setBusy(true); setError(""); setNotice("");
+        try {
+            const result = await rpc("duplicateGuideLibrary", { id: item.id, expected: item }, sessionId);
+            await refresh();
+            notifyTavernDataChanged(["guide-library"], "guide-library");
+            const name = result && result.item && result.item.name || "副本";
+            setNotice("已创建独立副本「" + name + "」，修改它不会影响原方案。");
         } catch (err) { setError(tavernGuideErrorMessage(err)); }
         finally { setBusy(false); }
     }
     async function removeItem(item) {
         if (busy) return;
         const count = Number(usage[item.id]) || 0;
-        const message = count > 0
-            ? "有 " + count + " 个对局正在使用该方案。删除后会从这些对局移除整个方案条目，对局中的其他 Guide 不受影响。"
+        const cards = Number(cardUsage[item.id]) || 0;
+        const message = count > 0 || cards > 0
+            ? "该方案目前被 " + (cards > 0 ? cards + " 张卡" : "若干角色卡") + "、" + count + " 个对局使用。删除后会从这些对局移除整个方案条目，对局中的其他 Guide 不受影响。"
             : "删除后不可恢复；已经手动复制为本局 Guide 的内容不受影响。";
         if (!await askConfirm(message, { title: "删除 Guide 方案“" + item.name + "”？", confirmText: "删除", danger: true })) return;
         setBusy(true); setError(""); setNotice("");
@@ -439,7 +462,7 @@ function GuideLibraryTab(props) {
             await refresh();
             if (sessionId) liveTavernView.invalidate(sessionId);
             notifyTavernDataChanged(["guide-library"], "guide-library");
-            setNotice(count > 0 ? "已删除方案，并从 " + count + " 个对局移除了方案条目。" : "已删除方案。");
+            setNotice(count > 0 || cards > 0 ? "已删除方案，并从 " + count + " 个对局移除了方案条目。" : "已删除方案。");
         } catch (err) { setError(tavernGuideErrorMessage(err)); }
         finally { setBusy(false); }
     }
@@ -449,7 +472,7 @@ function GuideLibraryTab(props) {
         const groupListId = "dsh-tavern-guide-groups-" + (editing.id || "new");
         return h("section", { className: "dsh-tavern-guide-library dsh-tavern-guide-library-editing" },
             h("div", { className: "dsh-tavern-guide-heading" }, h("h3", null, editing.id ? "编辑方案" : "新建方案")),
-            h("p", { className: "dsh-tavern-settings-desc" }, "保存后会同步到所有加载该方案的对局。打开同组中任意一条，其余条目会自动关闭；同组不能全部关闭。"),
+            h("p", { className: "dsh-tavern-settings-desc" }, "保存后正文、顺序和增删会同步到加载该方案的对局；启用和单选仅作为新加载的默认值，已有角色卡各自保留选择。"),
             h("label", { className: "dsh-tavern-guide-field-label" }, "方案名称",
                 h("input", { type: "text", className: "dsh-tavern-guide-field", value: editing.name, maxLength: 80, disabled: busy,
                     onChange: function (event) { setEditing(Object.assign({}, editing, { name: event.target.value })); setError(""); setNotice(""); } })),
@@ -466,7 +489,7 @@ function GuideLibraryTab(props) {
                 return h("div", { key: entry.id, className: "dsh-tavern-guide-edit-entry" + (entry.enabled === false ? " is-disabled" : "") },
                     h("div", { className: "dsh-tavern-guide-edit-entry-head" },
                         h("span", { className: "dsh-tavern-guide-entry-number" }, "条目 " + (index + 1)),
-                        h("label", { className: "dsh-tavern-guide-enable" }, toggle, grouped ? (entry.enabled === false ? "本组未选中" : "本组选中") : (entry.enabled === false ? "已停用" : "启用")),
+                        h("label", { className: "dsh-tavern-guide-enable" }, toggle, grouped ? (entry.enabled === false ? "默认不选" : "默认选中") : (entry.enabled === false ? "默认停用" : "默认启用")),
                         h("span", { className: "dsh-tavern-guide-edit-tools" },
                             h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || index === 0, "aria-label": "上移条目", onClick: function () { updateEntries(function (current) { return tavernGuideSwapDraft(current, index, -1); }); } }, "↑ 上移"),
                             h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || index === editing.entries.length - 1, "aria-label": "下移条目", onClick: function () { updateEntries(function (current) { return tavernGuideSwapDraft(current, index, 1); }); } }, "↓ 下移"),
@@ -503,17 +526,18 @@ function GuideLibraryTab(props) {
 
     function renderItem(item) {
         const count = Number(usage[item.id]) || 0;
+        const cardCount = Number(cardUsage[item.id]) || 0;
         const active = item.entries.filter(function (entry) { return entry.enabled !== false; }).length;
         return h("section", { key: item.id, className: "dsh-tavern-guide-library" },
             h("div", { className: "dsh-tavern-guide-heading" },
                 h("h3", null, item.name),
-                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 启用 " + active + " 条" + (count > 0 ? " · " + count + " 局共享" : ""))
+                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 默认启用 " + active + " 条" + ((cardCount > 0 || count > 0) ? " · " + (cardCount > 0 ? cardCount + " 张卡" : count + " 局") + "使用" : ""))
             ),
             h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry, index) {
                 const expanded = Boolean(expandedBodies[entry.id]);
                 return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
                     h("div", { className: "dsh-tavern-guide-entry-header" },
-                        h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "停用" : "启用"),
+                        h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "默认停用" : "默认启用"),
                         h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
                         h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
                         String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null,
@@ -525,6 +549,7 @@ function GuideLibraryTab(props) {
             h("div", { className: "dsh-tavern-guide-actions" },
                 h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing) || !sessionId, onClick: function () { void loadItem(item); } }, "加载到本局"),
                 h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), onClick: function () { editItem(item); } }, "编辑方案"),
+                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), title: "创建独立方案；修改副本不会影响原方案", onClick: function () { void duplicateItem(item); } }, "复制方案"),
                 h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy || Boolean(editing), onClick: function () { void removeItem(item); } }, "删除方案")
             )
         );
@@ -539,7 +564,7 @@ function GuideLibraryTab(props) {
             )
         ),
         h("div", { className: "dsh-tavern-user-profile-body" },
-            h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会持续参与正文、候选项与后台变量结算。库里保存的是共享方案：编辑、开关、排序和删除会同步到加载该方案的所有对局；停用的条目不再进入提示词。"),
+            h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会持续参与正文、候选项与后台变量结算。方案正文、顺序和增删由 Guide 库共享；启用和单选只是新加载的默认值，每张角色卡各自保存开关，同一张卡的所有对局共用。停用的条目不再进入提示词。"),
             error ? h("p", { role: "alert", className: "dsh-tavern-guide-error" }, error) : null,
             notice ? h("p", { role: "status", className: "dsh-tavern-guide-notice" }, notice) : null,
             editing

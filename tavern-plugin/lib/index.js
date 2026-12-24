@@ -65,6 +65,7 @@ import { registerWorldbookTools } from './tools/worldbook.js'
 import { registerPresetTools } from './tools/preset.js'
 import { registerCardEditingTools } from './tools/card-editing.js'
 import { createConversationGuides } from './domain/conversation-guides.js'
+import { createGuideCardPreferences, guideCardKeyOf } from './domain/guide-card-preferences.js'
 import { scheduleRuntimeHistoryRecovery } from './domain/runtime-history-recovery.js'
 import { createIdleMemoryMonitor, registerMemoryTrimmer } from './domain/memory-budget.js'
 import { createGuideLibrary } from './domain/guide-library.js'
@@ -597,6 +598,7 @@ export async function apply(ctx, config) {
   const scriptOrganization = createScriptOrganization(profileData)
   const worldbookRecallLog = createWorldbookRecallLog({ store: profileData })
   const guideLibrary = createGuideLibrary({ store: profileData })
+  const guideCardPreferences = createGuideCardPreferences({ store: profileData })
   const regexLibrary = createRegexLibrary({ store: profileData })
   // Per-turn worldbook snapshots old saves carry; kept so their export and import round-trip.
   const sceneWorldbookArchive = createSceneWorldbooks({ store: profileData })
@@ -1007,10 +1009,14 @@ export async function apply(ctx, config) {
     const rows = []
     for (const chatId of await listAllChatIds()) {
       try {
-        const selected = await chatPersistence.readSlice(chatId, [], ['sessionId', 'guides'])
+        const selected = await chatPersistence.readSlice(chatId, [], ['sessionId', 'guides', 'cardPath', 'cardId', 'updatedAt'])
         const chat = selected?.chat
         if (!chat || !Array.isArray(chat.guides) || !chat.guides.length) continue
-        rows.push({ chatId, sessionId: str(chat.sessionId), guides: chat.guides })
+        rows.push({
+          chatId, sessionId: str(chat.sessionId),
+          cardPath: str(chat.cardPath || chat.cardId), updatedAt: Number(chat.updatedAt) || 0,
+          guides: chat.guides
+        })
       } catch {}
     }
     return rows
@@ -1328,6 +1334,7 @@ export async function apply(ctx, config) {
     cardStoryGraphs, cardOrganization, scriptOrganization, castAssets, conversationRegistry, listSources,
     readCardWorkspace, updateCard, updateIndex, readChat, writeChat, movePlayerPersonaBinding,
     replaceCardFiles, revertCardFiles, getCardLeftovers: () => cardLeftovers,
+    removeCardGuidePreferences: cardPath => guideCardPreferences.removeCard(guideCardKeyOf({ cardPath }))
   })
   const {
     replaceCard, revertCardUpdate, listCards, listTavernResources, replaceCardVariables,
@@ -2367,7 +2374,11 @@ export async function apply(ctx, config) {
   async function listTavernSessions() {
     return await conversationRegistry.list()
   }
-  const conversationGuides = createConversationGuides({ chats: { forSession: chatForSession, update: updateChat, listLinked: listLinkedGuideChats }, library: guideLibrary, isPlay: chat => groupOfMode(chat.mode) === 'play' })
+  const conversationGuides = createConversationGuides({
+    chats: { forSession: chatForSession, update: updateChat, listLinked: listLinkedGuideChats },
+    library: guideLibrary, preferences: guideCardPreferences,
+    isPlay: chat => groupOfMode(chat.mode) === 'play'
+  })
   async function setPlayerName(sessionId, userName) {
     const name = await conversationInitialization.setPlayerName(sessionId, userName)
     sessionSignals.publish(sessionId, { kind: 'tavern-state', version: 'player-name:' + Date.now() + ':' + Math.random().toString(36).slice(2) })

@@ -5931,7 +5931,7 @@
   "playControls.adb4e9f4": "Collapse action bar",
   "playControls.ae0ff58f": "Candidate actions",
   "playControls.b48c811e": "This turn is still finishing; you can regenerate after it ends",
-  "playControls.b4a13eae": "Saved as a shared scheme; future edits sync to every session using it.",
+  "playControls.b4a13eae": "Saved as a shared scheme; future changes to content and structure sync to sessions using it, while switches are saved per character card.",
   "playControls.beb0487e": "No turns available to revert",
   "playControls.bf751ce1": "Reading story and variables…",
   "playControls.bf80aaff": "Candidate generation incomplete",

@@ -72,7 +72,7 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   let item = structuredClone(scheme)
   const rpc = async (method, args, sessionId) => {
     calls.push({ method, args, sessionId })
-    if (method === 'listGuideLibrary') return { items: item ? [structuredClone(item)] : [], usage: { [scheme.id]: 2 } }
+    if (method === 'listGuideLibrary') return { items: item ? [structuredClone(item)] : [], usage: { [scheme.id]: 2 }, cardUsage: { [scheme.id]: 2 } }
     if (method === 'updateGuideLibrary') {
       item = { ...item, name: args.name, entries: args.entries, updatedAt: 3 }
       return { item: structuredClone(item), affected: 2, failed: 0 }
@@ -86,7 +86,8 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   const h = await mountComponent(t, 'GuideLibraryTab', { scope: { sessionId: 'game-one' } }, rpc)
   const doc = h.dom.window.document
   assert.match(doc.body.textContent, /人称方案/)
-  assert.match(doc.body.textContent, /2 局共享/)
+  assert.match(doc.body.textContent, /默认启用 2 条/)
+  assert.match(doc.body.textContent, /2 张卡使用/)
   assert.match(doc.body.textContent, /单选组：人称/)
   assert.equal(doc.body.textContent.includes('正文采用第一人称。'), false, '方案展示默认折叠正文')
   const firstHeader = doc.querySelector('.dsh-tavern-guide-entry-header')
@@ -123,7 +124,7 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   assert.deepEqual(save.args.entries.filter(entry => entry.group === '人称').map(entry => [entry.id, entry.enabled]), [
     ['p-first', false], ['p-second', false], ['p-third', true]
   ])
-  assert.match(doc.body.textContent, /同步更新 2 个使用该方案的对局/)
+  assert.match(doc.body.textContent, /正文和结构已同步到 2 个对局/)
 
   await act(async () => { click(h.dom, button(doc, '新建方案')) })
   const nameLabel = [...doc.querySelectorAll('label')].find(label => label.textContent.includes('方案名称'))
@@ -141,11 +142,37 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   assert.equal(createCall.args.entries[0].text, '统一第三人称限知。')
 })
 
+test('Guide 库可复制方案为独立副本，并提示只影响副本', async t => {
+  const calls = []
+  let items = [structuredClone(scheme)]
+  const rpc = async (method, args, sessionId) => {
+    calls.push({ method, args, sessionId })
+    if (method === 'listGuideLibrary') return { items: structuredClone(items), usage: { [scheme.id]: 2 }, cardUsage: { [scheme.id]: 1 } }
+    if (method === 'duplicateGuideLibrary') {
+      const source = items.find(item => item.id === args.id)
+      const copy = { ...structuredClone(source), id: 'scheme-copy', name: source.name + '（副本）', createdAt: 5, updatedAt: 5 }
+      items = [...items, copy]
+      return { item: structuredClone(copy), affected: 0, failed: 0 }
+    }
+    throw new Error('unexpected rpc ' + method)
+  }
+  const h = await mountComponent(t, 'GuideLibraryTab', { scope: { sessionId: 'game-one' } }, rpc)
+  const doc = h.dom.window.document
+  assert.match(doc.body.textContent, /1 张卡使用/)
+  await act(async () => { click(h.dom, button(doc, '复制方案')); await flush() })
+  const duplicate = calls.find(call => call.method === 'duplicateGuideLibrary')
+  assert.ok(duplicate)
+  assert.equal(duplicate.args.id, scheme.id)
+  assert.equal(duplicate.args.expected.id, scheme.id)
+  assert.match(doc.body.textContent, /已创建独立副本「人称方案（副本）」，修改它不会影响原方案/)
+  assert.match(doc.body.textContent, /人称方案（副本）/)
+})
+
 test('局内 Guide 分组显示共享方案和本局条目，支持单选开关、排序、编辑与确认删除', async t => {
   const calls = []
   const rpc = async (method, args, sessionId) => {
     calls.push({ method, args, sessionId })
-    if (method === 'listGuideLibrary') return { items: [structuredClone(scheme)], usage: { [scheme.id]: 2 } }
+    if (method === 'listGuideLibrary') return { items: [structuredClone(scheme)], usage: { [scheme.id]: 2 }, cardUsage: { [scheme.id]: 1 } }
     if (method === 'updateGuideEntry' || method === 'deleteGuide' || method === 'moveGuide' || method === 'unlinkGuideLibrary') return { guides: [] }
     throw new Error('unexpected rpc ' + method)
   }
@@ -159,7 +186,8 @@ test('局内 Guide 分组显示共享方案和本局条目，支持单选开关�
   const doc = h.dom.window.document
   assert.match(doc.body.textContent, /本局单独条目/)
   assert.match(doc.body.textContent, /人称方案/)
-  assert.match(doc.body.textContent, /2 局使用/)
+  assert.match(doc.body.textContent, /内容共享/)
+  assert.match(doc.body.textContent, /1 张卡使用 · 开关随角色卡/)
   assert.equal(doc.body.textContent.includes('只在本局生效。'), false, '局内 Guide 默认折叠正文')
   assert.match(doc.body.textContent, /正文已折叠/)
   await act(async () => { click(h.dom, buttons(doc, '展开正文')[0]) })
@@ -172,6 +200,7 @@ test('局内 Guide 分组显示共享方案和本局条目，支持单选开关�
   const toggled = calls.find(call => call.method === 'updateGuideEntry')
   assert.equal(toggled.args.id, 'p-third')
   assert.equal(toggled.args.enabled, true)
+  assert.match(doc.body.textContent, /已更新此角色卡的开关。/)
   await act(async () => { click(h.dom, doc.querySelector('input[type="checkbox"]')); await flush() })
   const localToggle = calls.filter(call => call.method === 'updateGuideEntry').at(-1)
   assert.equal(localToggle.args.id, 'local-one')

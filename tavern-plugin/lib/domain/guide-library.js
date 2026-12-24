@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { normalizeGuideEntries, normalizeGuideName, repairGuideGroups } from './guide-content.js'
+import { GUIDE_LIMITS, normalizeGuideEntries, normalizeGuideName, repairGuideGroups } from './guide-content.js'
 
 const PATH = 'temporary-guide-library.json'
 
@@ -50,6 +50,20 @@ function cloneItem(item) {
     entries: item.entries.map(entry => ({ ...entry })),
     guides: [...item.guides]
   }
+}
+
+function uniqueCopyName(name, items) {
+  const names = new Set(items.map(item => item.name))
+  const make = suffix => name.slice(0, Math.max(1, GUIDE_LIMITS.name - suffix.length)) + suffix
+  let suffix = '（副本）'
+  let candidate = make(suffix)
+  let number = 2
+  while (names.has(candidate)) {
+    suffix = '（副本 ' + String(number) + '）'
+    candidate = make(suffix)
+    number += 1
+  }
+  return candidate
 }
 
 export function createGuideLibrary({ store, now = Date.now }) {
@@ -144,5 +158,37 @@ export function createGuideLibrary({ store, now = Date.now }) {
     return removed
   }
 
-  return { list, save, create, get, update, remove }
+  async function duplicate(input = {}) {
+    let created
+    const at = now()
+    await store.updateJson(PATH, value => {
+      const state = decodeState(value, at)
+      const source = state.items.find(entry => entry.id === input.id)
+      if (!source) throw new Error('Guide 方案不存在，请刷新后重试')
+      if (input.expected !== undefined && JSON.stringify(source) !== JSON.stringify(input.expected)) {
+        throw new Error('方案已被修改，请刷新后重试')
+      }
+      const name = input.name === undefined
+        ? uniqueCopyName(source.name, state.items)
+        : normalizeGuideName(input.name)
+      const id = randomUUID()
+      const entries = normalizeGuideEntries(source.entries.map(entry => ({
+        ...entry,
+        id: randomUUID(),
+        createdAt: at
+      })), { scope: id, now: at })
+      created = {
+        id,
+        name,
+        entries,
+        guides: entries.map(entry => entry.text),
+        createdAt: at,
+        updatedAt: at
+      }
+      return { version: 2, items: [...state.items, created] }
+    })
+    return cloneItem(created)
+  }
+
+  return { list, save, create, get, update, remove, duplicate }
 }

@@ -60,6 +60,7 @@ export function createCardLibraryOps({
   replaceCardFiles,
   revertCardFiles,
   getCardLeftovers,
+  removeCardGuidePreferences,
 }) {
   const duplicateCard = createDuplicateCard({ fileResources, cardOrganization })
 
@@ -206,8 +207,16 @@ export function createCardLibraryOps({
       await cardOrganization.movePath(normalized, null)
       await movePlayerPersonaBinding(normalized)
       await getCardLeftovers().remove({ cardPath: normalized, cardId })
+      await removeGuideCardPreferences(normalized)
     }
     return result
+  }
+
+  async function removeGuideCardPreferences(cardPath) {
+    if (typeof removeCardGuidePreferences !== 'function') return
+    try { await removeCardGuidePreferences(cardPath) } catch (error) {
+      console.warn('dsh-tavern: 清理角色卡 Guide 开关失败：' + str(error?.message || error))
+    }
   }
 
   // A card deleted before deleteCard cleaned up after it: the same cleanup, once the card is gone. cardId is the id its
@@ -219,7 +228,9 @@ export function createCardLibraryOps({
       throw Object.assign(new Error('人物卡还在，请用删除人物卡'), { code: 'CARD_EXISTS' })
     }
     await movePlayerPersonaBinding(normalized)
-    return await getCardLeftovers().remove({ cardPath: normalized, cardId })
+    const removed = await getCardLeftovers().remove({ cardPath: normalized, cardId })
+    await removeGuideCardPreferences(normalized)
+    return removed
   }
 
   async function cardViewOf(card, chat) {

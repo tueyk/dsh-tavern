@@ -476,6 +476,9 @@ export function createResourceHandlers(deps) {
     async createGuideLibrary(args) {
       return await conversationGuides.createLibrary(args || {})
     },
+    async duplicateGuideLibrary(args) {
+      return await conversationGuides.duplicateLibrary(args || {})
+    },
     async listGuideLibrary(args) {
       return await conversationGuides.listLibrary()
     },

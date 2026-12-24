@@ -508,7 +508,7 @@
                 try {
                     await rpc("saveGuideLibrary", { name }, props.sessionId);
                     notifyTavernDataChanged(["guide-library"], "guide-library");
-                    setGuideNotice((globalThis.__dshTavernT?.("playControls.b4a13eae") ?? "已保存为共享方案；之后修改会同步到所有使用该方案的对局。"));
+    setGuideNotice((globalThis.__dshTavernT?.("playControls.b4a13eae") ?? "已保存为共享方案；之后正文与结构的修改会同步到使用该方案的对局，开关按角色卡保存。"));
                 } catch (err) { setGuideError(String(err.message || err)); }
                 finally { setGuideBusy(false); }
             }
