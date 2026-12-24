@@ -768,6 +768,24 @@ export function createNativePlayOrchestrationStrategy(options) {
     const branchId = input.chat?.timeline?.branchId
     const previousTurn = frozenTurnContexts.get(sessionId)
     const sameTurn = play && !firstStep && previousTurn?.turn === turn && previousTurn.branchId === branchId && previousTurn.chat?.id === input.chat?.id
+    let resolvedHistoryWindow = null
+    if (play && !sameTurn && typeof options.resolveHistoryWindow === 'function') {
+      try {
+        const resolved = await options.resolveHistoryWindow({
+          gameId: sessionId, turn, input: rawUserText, signal: payload.signal
+        })
+        if (resolved && Number.isSafeInteger(resolved.rounds) && resolved.rounds >= 0) {
+          resolvedHistoryWindow = {
+            rounds: resolved.rounds,
+            source: str(resolved.source),
+            includeSummary: resolved.includeSummary !== false
+          }
+        }
+      } catch (error) {
+        console.warn('dsh-tavern: 读取正文历史窗口失败，本轮保留完整历史:', str(error?.message || error))
+      }
+    }
+    const historyWindow = sameTurn ? (previousTurn?.historyWindow || null) : resolvedHistoryWindow
     let historyStartIndex = 0
     const loadHistory = async () => {
       const current = input.chat
@@ -841,7 +859,7 @@ export function createNativePlayOrchestrationStrategy(options) {
       const cleanHistoryToolTraces = typeof options.cleanHistoryToolTraces === 'function' ? (await options.cleanHistoryToolTraces()) === true : false
       const storyOutputToolCall = typeof options.storyOutputToolCall === 'function' ? (await options.storyOutputToolCall(authoritativeChat)) === true : false
       const storyToolThinking = typeof options.storyToolThinking === 'function' ? (await options.storyToolThinking()) === true : false
-      stagedRequests.set(sessionId, { pureWriter, frame, system, writingSections, chat: authoritativeChat, session: payload.agent.session, rawUserText, turn: Math.max(0, Number(payload.turn) || 0), cleanHistoryToolTraces, storyOutputToolCall, storyToolThinking })
+      stagedRequests.set(sessionId, { pureWriter, frame, system, writingSections, chat: authoritativeChat, session: payload.agent.session, rawUserText, turn: Math.max(0, Number(payload.turn) || 0), cleanHistoryToolTraces, storyOutputToolCall, storyToolThinking, historyWindow })
       return { kind: 'enter', messages: agentMessages, startsRequestSeries: true }
     }
     if (play) {
@@ -893,7 +911,8 @@ export function createNativePlayOrchestrationStrategy(options) {
         cleanHistoryToolTraces,
         contextToolVisible,
         callableToolNames,
-        historyLayout: String(historyLayoutRaw || 'story')
+        historyLayout: String(historyLayoutRaw || 'story'),
+        historyWindow
       })
     }
     if (firstStep) {
@@ -923,7 +942,8 @@ export function createNativePlayOrchestrationStrategy(options) {
           rawUserText,
           keepOffSurface,
           stagedTurnContext: keepOffSurface ? (Array.isArray(adapted.messages) ? adapted.messages.slice() : []) : [],
-          projectedTurn: null
+          projectedTurn: null,
+          historyWindow
         })
       } else if (str(prepared.text).trim() !== '') {
         agentMessages = agentMessages.concat([snapshotMessage(prepared.text)])
@@ -932,7 +952,7 @@ export function createNativePlayOrchestrationStrategy(options) {
       const keepOffSurface = options.keepTransientFramesOffSurface === true && Array.isArray(authoritativeChat?.messages)
       frozenTurnContexts.set(sessionId, {
         turn, branchId, snapshot, turnMacros, chat: authoritativeChat, session: payload.agent?.session,
-        frame: null, rawUserText, keepOffSurface, stagedTurnContext: [], projectedTurn: null
+        frame: null, rawUserText, keepOffSurface, stagedTurnContext: [], projectedTurn: null, historyWindow
       })
     }
     if (!play) return { kind: 'enter', messages: agentMessages }
@@ -958,7 +978,8 @@ export function createNativePlayOrchestrationStrategy(options) {
           session: staged.session,
           currentTurn: staged.turn,
           currentInputMessage: split.currentInput,
-          rawUserText: staged.rawUserText
+          rawUserText: staged.rawUserText,
+          historyWindow: staged.historyWindow || null
         })
       : null
     const rawMessages = chatHistory !== null && split

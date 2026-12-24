@@ -131,7 +131,7 @@ export function apply(ctx) {
 两条规则：
 
 - **用 `ctx.tavern.方法名()` 的形式调用**，不要把方法单独取出来（`const { attach } = ctx.tavern` 会报错）。Tavern 靠调用方式认出是哪个插件，从而让各插件只能看到、修改自己的内容。
-- **注册类的方法（`onTurnSettled`、`onTimelineChanged`、`promptSection`、`turnSection`、`settlementSection`、`settlementTool`、`worldbookSource`、`mvuSettlementProvider`、`register…`）在插件卸载时自动撤销**，也会返回一个撤销函数，可以提前调用。
+- **注册类的方法（`onTurnSettled`、`onTimelineChanged`、`promptSection`、`turnSection`、`historyWindow`、`settlementSection`、`settlementTool`、`worldbookSource`、`mvuSettlementProvider`、`register…`）在插件卸载时自动撤销**，也会返回一个撤销函数，可以提前调用。
 
 ## 基本概念
 

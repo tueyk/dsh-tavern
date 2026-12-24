@@ -9,6 +9,7 @@ import { createBodyGenerationProviders, STCONTEXT_BODY_PROVIDER, stcontextDefaul
 import { pluginMember, pluginMemberId, registerPluginMember } from './domain/background-members.js'
 import { CUSTOM_EVENT, STORY_EVENTS } from './domain/story-events.js'
 import { bounded, untilAborted } from './domain/plugin-callback.js'
+import { HISTORY_WINDOW_TIMEOUT_MS, parseHistoryWindowResult } from './domain/history-window.js'
 import { createPluginImageCatalog } from './domain/plugin-image-catalog.js'
 import { packPictureCopy } from './domain/image-character-appearance.js'
 import path from 'node:path'
@@ -182,6 +183,7 @@ export function createTavernPluginApi(deps) {
   const pictureObservers = new Set(), timelineHandlers = new Set(), castHandlers = new Set()
   const cardHandlers = new Set(), settingHandlers = new Set()
   const sections = new Map(), turnSections = new Map(), settlementSections = new Map(), settlementTools = new Map()
+  const historyWindows = new Map(), historyWindowReports = new Map()
   const worldbookSources = new Map(), worldbookPools = new Map(), worldbookScanSections = new Map(), worldbookGates = new Map(), castSources = new Map()
   let worldbookGateSeq = 0
   const handlers = new Map(), candidateSections = new Map(), compactionSections = new Map()
@@ -204,7 +206,7 @@ export function createTavernPluginApi(deps) {
   }
 
   const capabilities = Object.freeze({
-    settlementTasksOnReply: 1, settlementToolRequired: 1, turnParagraphs: 1, gameMode: 1, gameModeAgentConversation: 1, gameModeHandoff: 1, hostBehavior: 1, controlInput: 1,
+    settlementTasksOnReply: 1, settlementToolRequired: 1, turnParagraphs: 1, historyWindow: 1, gameMode: 1, gameModeAgentConversation: 1, gameModeHandoff: 1, hostBehavior: 1, controlInput: 1,
     workbenchTask: 1, workbenchModeTab: 1, mvuSettlementProvider: 1, mvuController: 1, playerAction: 1, worldbookStrategy: 1,
     worldbookStaticSelection: 1, worldbookStrategyControl: 1, worldbookGate: 1, galleryProvider: 1, pricingProvider: 1,
     imageModels: 1, imageLibrary: 1, bodyGeneration: 1, bodyProjection: 1, stContractService: 1, guideSource: 1,
@@ -2219,6 +2221,13 @@ export function createTavernPluginApi(deps) {
       return register.call(this, turnSections, owner + '\u0000' + target + '\u0000' + name, { owner, name, text, position, target, writingReference }, 'tavern.turnSection()', '本轮上下文段落 ' + name + ' 已注册')
     },
 
+    historyWindow({ name, resolve } = {}) {
+      const owner = ownerOf(this)
+      sectionName(name)
+      if (typeof resolve !== 'function') throw new TypeError('resolve 必须是函数')
+      return register.call(this, historyWindows, owner + '\u0000' + name, { owner, name, resolve }, 'tavern.historyWindow()', '历史窗口 ' + name + ' 已注册')
+    },
+
     guideSource(input) { return registerTextSection(this, guideSources, 'guideSource', 'Guide 来源', input) },
     settlementSection(input) { return registerTextSection(this, settlementSections, 'settlementSection', '结算说明段落', input) },
     candidateSection(input) { return registerTextSection(this, candidateSections, 'candidateSection', '候选说明段落', input) },
@@ -2657,6 +2666,59 @@ export function createTavernPluginApi(deps) {
 
   async function disabledForEntries(gameId, entries) {
     return !entries.length || !entries.some(e => ownerNeedsCardScope(e.owner)) ? new Set() : (await choicesFor(gameId)).disabled
+  }
+
+  function reportHistoryWindowError(entry, gameId, error) {
+    const key = entry.owner + '\u0000' + entry.name
+    const message = String(error?.message || error).slice(0, 500)
+    if (historyWindowReports.get(key) === message) return
+    historyWindowReports.set(key, message)
+    if (historyWindowReports.size > 1000) historyWindowReports.delete(historyWindowReports.keys().next().value)
+    recordError(gameId, entry.owner, '正文历史窗口 ' + entry.name, error)
+  }
+
+  async function resolveHistoryWindow({ gameId, turn, input, signal } = {}) {
+    const entries = Array.from(historyWindows.values())
+    if (entries.length === 0) return { rounds: null, source: null }
+    const disabled = await disabledForEntries(gameId, entries)
+    const active = entries.filter(entry => !disabled.has(entry.owner)).sort(byOwnerName)
+    if (active.length === 0) return { rounds: null, source: null }
+    const context = {
+      gameId: String(gameId || ''),
+      turn: Number.isFinite(Number(turn)) ? Number(turn) : 0,
+      input: String(input ?? ''),
+    }
+    const values = await Promise.all(active.map(async entry => {
+      const reportKey = entry.owner + '\u0000' + entry.name
+      try {
+        const payload = { ...structuredClone(context), ...(signal ? { signal } : {}) }
+        const raw = await boundedWithSignal(
+          Promise.resolve().then(() => entry.resolve(payload)),
+          '正文历史窗口 ' + entry.name,
+          signal,
+          HISTORY_WINDOW_TIMEOUT_MS
+        )
+        const parsed = parseHistoryWindowResult(raw)
+        if (!parsed.valid) {
+          reportHistoryWindowError(entry, gameId, new Error(parsed.reason))
+          return null
+        }
+        historyWindowReports.delete(reportKey)
+        return { owner: entry.owner, name: entry.name, rounds: parsed.rounds }
+      } catch (error) {
+        reportHistoryWindowError(entry, gameId, error)
+        return null
+      }
+    }))
+    let rounds = null, source = null
+    for (const value of values) {
+      if (!value || value.rounds === null) continue
+      if (rounds === null || value.rounds < rounds) {
+        rounds = value.rounds
+        source = value.owner + ':' + value.name
+      }
+    }
+    return { rounds, source }
   }
 
   async function promptSections({ gameId, turn, target = 'story', subject, onTiming }) {
@@ -3117,7 +3179,7 @@ export function createTavernPluginApi(deps) {
     pricingProviders: () => Array.from(pricingProviders.values()),
     timelineChanged, checkVersions, pluginState, cardChanged, cardImporterFor, convertCard, cardImported,
     transformImportedCard,
-    gameForked, forkTurns, promptSections, turnContext, guideSections, worldbookPoolEntries, worldbookScanTexts,
+    gameForked, forkTurns, promptSections, turnContext, guideSections, worldbookPoolEntries, worldbookScanTexts, resolveHistoryWindow,
     settlement, candidate, compactionNotes, replaceSettlement,
     runSettlementTasks, hasSettlementTasks, manualTaskFor, runManualTask, stopTasks: stopAllTasks, runningTask,
     gamePlugins, setGamePlugin, resetGamePluginSettings, pluginGameSettings

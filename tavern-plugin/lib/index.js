@@ -42,6 +42,7 @@ import { createPluginPackAssets } from './domain/plugin-pack-assets.js'
 import { registerModelStreamHooks } from './hooks/model-stream.js'
 import { registerTurnLifecycleHooks } from './hooks/turn-lifecycle.js'
 import { createForegroundWorldbookLimit } from './domain/foreground-worldbook-limit.js'
+import { contextCompactionPolicy } from './domain/auto-compaction.js'
 import { registerAndroidNativeEventBridge } from './android-native-events.js'
 import { isSurfaceEditTurn } from './domain/session-events.js'
 import { createNarrativeDamper, normalizeDamperGameOverride } from './domain/narrative-damper.js'
@@ -3498,6 +3499,20 @@ export async function apply(ctx, config) {
       cleanHistoryToolTraces: async () => (await readTavernSettings()).cleanHistoryToolTraces === true,
       // Experiment file overrides UI setting when present; otherwise use UI history mode.
       historyLayout: resolveActiveHistoryLayout,
+      async resolveHistoryWindow(input) {
+        const resolved = await pluginApi.resolveHistoryWindow(input)
+        if (!resolved || resolved.rounds === null) return resolved
+        let foregroundCompression = true
+        try {
+          foregroundCompression = contextCompactionPolicy((await readTavernSettings()).contextCompaction).foreground.mode !== 'off'
+        } catch { /* Keep the summary unless the settings explicitly say compression is off. */ }
+        const effective = { ...resolved, includeSummary: foregroundCompression }
+        console.warn('dsh-tavern: 本轮正文历史窗口', JSON.stringify({
+          sessionId: input.gameId, turn: input.turn, rounds: effective.rounds, source: effective.source,
+          foregroundCompression: foregroundCompression ? 'on' : 'off'
+        }))
+        return effective
+      },
       systemAppend: sessionId => resolveSystemAppend(sessionId),
       stagedRequests: runtimePresetSnapshots,
       resolveMacroModel(snapshot, { sessionId, payload }) {

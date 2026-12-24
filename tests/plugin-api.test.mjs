@@ -477,7 +477,7 @@ test('provider APIs：capabilities、克隆输入、卡绑定筛选与 Cordis �
   } })
   await tick()
   assert.equal(tavern.apiVersion, TAVERN_PLUGIN_API_VERSION)
-  assert.deepEqual(tavern.capabilities, { settlementTasksOnReply: 1, settlementToolRequired: 1, turnParagraphs: 1, gameMode: 1, gameModeAgentConversation: 1, gameModeHandoff: 1, hostBehavior: 1, controlInput: 1, workbenchTask: 1, workbenchModeTab: 1, mvuSettlementProvider: 1, mvuController: 1, playerAction: 1, worldbookStrategy: 1,
+  assert.deepEqual(tavern.capabilities, { settlementTasksOnReply: 1, settlementToolRequired: 1, turnParagraphs: 1, historyWindow: 1, gameMode: 1, gameModeAgentConversation: 1, gameModeHandoff: 1, hostBehavior: 1, controlInput: 1, workbenchTask: 1, workbenchModeTab: 1, mvuSettlementProvider: 1, mvuController: 1, playerAction: 1, worldbookStrategy: 1,
     worldbookStaticSelection: 1, worldbookStrategyControl: 1, worldbookGate: 1, galleryProvider: 1, pricingProvider: 1, imageModels: 1, imageLibrary: 1,
     bodyGeneration: 1, bodyProjection: 1, stContractService: 1, guideSource: 1, streamingMedia: 1 })
   assert.equal(Object.isFrozen(tavern.capabilities), true)
@@ -2782,4 +2782,57 @@ test('contextCompaction：读取全局压缩设置、区分前后台且无对局
   })
   await tavern.getContextCompaction({ gameId: 'game-1' })
   await assert.rejects(tavern.getContextCompaction({ gameId: 'missing' }), /不存在/)
+})
+
+test('historyWindow：公开能力、多插件取最小 R、动态值、撤销与非法返回降级', { skip: !cordis }, async t => {
+  const h = await harness(t)
+  let alpha, beta, gamma
+  let betaValue = 2
+  let disposeWide, disposeRecent
+  await h.root.plugin({ name: 'alpha', inject: ['tavern'], apply(ctx) {
+    alpha = ctx.tavern
+    assert.equal(ctx.tavern.capabilities.historyWindow, 1)
+    disposeWide = ctx.tavern.historyWindow({ name: 'wide', resolve: () => 5 })
+    disposeRecent = ctx.tavern.historyWindow({
+      name: 'recent',
+      resolve: async ({ gameId, turn, input }) => {
+        assert.equal(gameId, 'game-1')
+        assert.equal(turn, 3)
+        if (input === 'zero') return 0
+        return input === 'all' ? null : 4
+      },
+    })
+    assert.throws(() => ctx.tavern.historyWindow({ name: 'recent', resolve: () => 1 }), /已注册/)
+    assert.throws(() => ctx.tavern.historyWindow({ name: 'bad', resolve: 1 }), /resolve 必须是函数/)
+  } })
+  await h.root.plugin({ name: 'beta', inject: ['tavern'], apply(ctx) {
+    beta = ctx.tavern
+    ctx.tavern.historyWindow({ name: 'value', resolve: () => betaValue })
+  } })
+  await h.root.plugin({ name: 'gamma', inject: ['tavern'], apply(ctx) {
+    gamma = ctx.tavern
+    ctx.tavern.historyWindow({ name: 'broken', resolve: () => { throw new Error('窗口读取失败') } })
+  } })
+  const call = input => h.api.resolveHistoryWindow({ gameId: 'game-1', turn: 3, input })
+  assert.deepEqual(await call('hello'), { rounds: 2, source: 'beta:value' })
+  assert.deepEqual(await call('zero'), { rounds: 0, source: 'alpha:recent' })
+  betaValue = null
+  assert.deepEqual(await call('all'), { rounds: 5, source: 'alpha:wide' })
+
+  assert.ok(h.errors().some(error => error.plugin === 'gamma' && error.stage === '正文历史窗口 broken' && /窗口读取失败/.test(error.message)))
+  betaValue = -1
+  assert.deepEqual(await call('bad'), { rounds: 4, source: 'alpha:recent' })
+  assert.ok(h.errors().some(error => error.plugin === 'beta' && error.stage === '正文历史窗口 value' && /安全整数/.test(error.message)))
+  const afterInvalid = h.errors().length
+  await call('bad')
+  assert.equal(h.errors().length, afterInvalid, '同一个非法返回不应每轮重复写诊断')
+  betaValue = 1
+  assert.deepEqual(await call('fixed'), { rounds: 1, source: 'beta:value' })
+  betaValue = -1
+  await call('bad-again')
+  assert.ok(h.errors().length > afterInvalid, '恢复后再次出错重新记录')
+  betaValue = null
+  disposeWide()
+  disposeRecent()
+  assert.deepEqual(await call('closed'), { rounds: null, source: null })
 })

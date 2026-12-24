@@ -14,6 +14,7 @@ import { formatWorldbookHistoryBlock } from './worldbook-auto-injection.js'
 import { isWithdrawnEntryText } from './worldbook-virtual-state.js'
 import { hasUnloadedMessages, isUnloadedMessage } from './scoped-messages.js'
 import { stripInitVarBlocks } from './reply-presentation.js'
+import { selectRecentHistoryRounds } from './history-window.js'
 
 export { hasUnloadedMessages as hasUnloadedChatRows, isUnloadedMessage as isUnloadedChatRow }
 
@@ -361,7 +362,8 @@ export function projectChatHistoryMessages({
   session,
   currentTurn = null,
   currentInputMessage = null,
-  rawUserText = ''
+  rawUserText = '',
+  historyWindow = null,
 } = {}) {
   if (!chat || !Array.isArray(chat.messages)) return null
   const messages = chat.messages
@@ -435,11 +437,14 @@ export function projectChatHistoryMessages({
   }
 
   const projected = []
-  if (boundary.summaryMessage) {
+  const windowRounds = historyWindow && Number.isSafeInteger(historyWindow.rounds) && historyWindow.rounds >= 0
+    ? historyWindow.rounds : null
+  if (boundary.summaryMessage && !(windowRounds !== null && historyWindow.includeSummary === false)) {
     projected.push(boundary.summaryMessage)
   }
 
-  for (const { index, row, role, text } of entries) {
+  const visibleEntries = windowRounds === null ? entries : selectRecentHistoryRounds(entries, windowRounds)
+  for (const { index, row, role, text } of visibleEntries) {
     const stableId = row.messageUid || (
       role === 'assistant'
         ? (row.greeting ? `tavern-opening:${index}` : `tavern-chat-assistant:${index}`)
@@ -807,7 +812,8 @@ export function projectChatBackedPlayMessages({
     session,
     currentTurn: turnNumber,
     currentInputMessage: split.currentInput,
-    rawUserText
+    rawUserText,
+    historyWindow: staged?.historyWindow || null
   })
   if (historyMessages === null) return null
 
