@@ -88,6 +88,28 @@ test('同值不重复保存，不会重复重新计数', async t => {
   assert.equal(stored().contextCompaction.foreground.revision, revision, 'the count baseline is not restarted')
 })
 
+test('关闭前台压缩时隐藏无效的保留最近原文设置，切回可用模式后恢复原值', async t => {
+  const { page, foreground, saves, stored } = await openCompaction(t)
+  const retain = foreground.getByRole('textbox', { name: '压缩后保留最近几轮原文', exact: true })
+  await retain.waitFor()
+  assert.equal(await retain.inputValue(), '10')
+
+  await foreground.getByRole('button', { name: /^前台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '关闭（不压缩）', exact: true }).click()
+  await until(() => saves.length === 1)
+  await retain.waitFor({ state: 'detached' })
+  assert.equal(await foreground.getByText('保留最近原文', { exact: true }).count(), 0)
+  assert.equal(stored().contextCompaction.foreground.mode, 'off')
+  assert.equal(stored().contextCompaction.foreground.retainRounds, 10)
+
+  await foreground.getByRole('button', { name: /^前台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '每 N 轮自动压缩', exact: true }).click()
+  await until(() => saves.length === 2)
+  await retain.waitFor()
+  assert.equal(await retain.inputValue(), '10')
+  assert.equal(saves[1].foreground.retainRounds, 10)
+})
+
 test('非法值不保存并就地提示，Esc 回到上次保存的值；保存失败时提示并保持原值', async t => {
   const { page, block, foreground, saves, stored } = await openCompaction(t, { fail: patch => patch.contextCompaction.foreground?.retainRounds === 7 })
   await foreground.getByRole('button', { name: /^前台压缩模式：/ }).click()

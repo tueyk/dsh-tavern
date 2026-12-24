@@ -71,7 +71,7 @@
                         h(InlineField, { kind: "number", label: side === "foreground" && !rounds ? tr("settings.d4d2ec54", "上下文占用百分比") : valueTitle, hideLabel: true, integer: true,
                             min: rounds ? 1 : 10, max: rounds ? 1000 : 95, unit: rounds ? tr("settings.f8880e7f", "轮") : "%",
                             value: sidePolicy[sidePolicy.mode], disabled: busy, onCommit: value => save(side, sidePolicy.mode, value) })) : null,
-                    retain ? h(TavernSettingRow, { ...note(side + ".retainRounds"), title: tr("settings.43f1ef01", "保留最近原文"), help: tr("settings.6c08ccd6", "压缩后保留最近几轮原文（0–100，默认 10，0 表示全部压缩）；原文太长时按模型窗口少留，超限保护不保留。") },
+                    retain && sidePolicy.mode !== "off" ? h(TavernSettingRow, { ...note(side + ".retainRounds"), title: tr("settings.43f1ef01", "保留最近原文"), help: tr("settings.6c08ccd6", "压缩后保留最近几轮原文（0–100，默认 10，0 表示全部压缩）；原文太长时按模型窗口少留，超限保护不保留。") },
                         h(InlineField, { kind: "number", label: tr("settings.e555eeeb", "压缩后保留最近几轮原文"), hideLabel: true, integer: true, min: 0, max: 100, unit: tr("settings.f8880e7f", "轮"), value: sidePolicy.retainRounds ?? 10, disabled: busy,
                             onCommit: value => save(side, "retainRounds", value) })) : null);
             }
