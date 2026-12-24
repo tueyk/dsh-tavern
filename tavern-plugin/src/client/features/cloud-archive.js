@@ -267,11 +267,10 @@ function CloudArchiveSection() {
                 setStatus(next);
                 setServerUrlInput(next.serverUrl || "");
                 if (next.configured) await refreshList().catch(function (listError) { setError(String(listError && listError.message || listError)); });
-                if (next.job) {
+                // 已结束的旧任务只留在任务记录里；重进设置不再把上次结果当成当前状态反复提示。
+                if (next.job && cloudArchiveJobBusy(next.job)) {
                     setJob(next.job);
-                    if (next.job.status === "queued" || next.job.status === "running" || next.job.phase === "starting") {
-                        void followJob(next.job.jobId);
-                    }
+                    void followJob(next.job.jobId);
                 }
             } catch (bootError) {
                 if (mountedRef.current) setError(String(bootError && bootError.message || bootError));
@@ -438,9 +437,9 @@ function CloudArchiveSection() {
             h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || jobActive || listLoading, onClick: function () { setError(""); void refreshList().catch(function (listError) { setError(String(listError && listError.message || listError)); }); } }, listLoading ? "正在读取…" : "查看存档列表"),
             h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || jobActive || !selected, onClick: function () { void startRestore(); } }, "用所选存档恢复")),
         h("p", { className: "dsh-tavern-settings-desc" }, "上传和恢复前会先停止酒馆，完成后自动重新启动；期间页面可能暂时断开。恢复前会自动在电脑上备份当前数据。"),
-        job ? h("div", { role: "status", style: { margin: "10px 0", padding: "8px 10px", border: "1px solid var(--dsh-border, #8884)", borderRadius: 8 } },
-            h("div", { style: { whiteSpace: "pre-wrap" } }, jobActive ? cloudArchiveJobPhaseText(job) : cloudArchiveJobText(job)),
-            jobActive && job.cancellable ? h("button", { type: "button", className: "dsh-tavern-btn", style: { marginTop: 8 }, onClick: function () { void cancelJob(); } }, "取消") : null) : null,
+        jobActive ? h("div", { role: "status", style: { margin: "10px 0", padding: "8px 10px", border: "1px solid var(--dsh-border, #8884)", borderRadius: 8 } },
+            h("div", { style: { whiteSpace: "pre-wrap" } }, cloudArchiveJobPhaseText(job)),
+            job.cancellable ? h("button", { type: "button", className: "dsh-tavern-btn", style: { marginTop: 8 }, onClick: function () { void cancelJob(); } }, "取消") : null) : null,
         error ? h("p", { className: "dsh-tavern-settings-error", role: "alert", style: { whiteSpace: "pre-wrap" } }, error) : null,
         notice ? h("p", { className: "dsh-tavern-settings-desc", role: "status", style: { whiteSpace: "pre-wrap" } }, notice) : null,
         h("div", { style: { marginTop: 12 } },

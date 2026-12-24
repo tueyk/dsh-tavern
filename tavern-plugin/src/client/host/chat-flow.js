@@ -14,22 +14,21 @@ function installTavernHostChatFlow(slots, renderFlow) {
 			try {
 				detach()
 				const entries = slots.entries(key).filter(entry => entry.component)
-				const native = entries.find(entry => entry.children && entry.children['conversation.chat.node']) || entries[0]
+				const expanded = entry => entry.children ?? entry.options?.children
+				const native = entries.find(entry => expanded(entry)?.['conversation.chat.node']) || entries[0]
 				if (!native) return
-				const original = native.component
-				function TavernHostChatFlow(props) {
-					return renderFlow(props, () => React.createElement(original, props))
+				// entries() returns read-only snapshots of host entries; assigning native.component
+				// neither changes the live entry nor bumps the slot version. Register an earlier
+				// single-slot occupant instead so the host's own render path and version notify
+				// carry Tavern's flow.
+				const registration = { name: key, priority: -1, registrant: 'dsh-tavern' }
+				for (const field of ['inject', 'store', 'locale']) {
+					const value = native[field] !== undefined ? native[field] : native.options?.[field]
+					if (value !== undefined) registration[field] = value
 				}
-				if (native.children !== undefined) {
-					// renderSlot belongs to the host entry that declares the child slots.
-					if (!Object.getOwnPropertyDescriptor(native, 'component')?.writable) return
-					native.component = TavernHostChatFlow
-					dispose = () => { if (native.component === TavernHostChatFlow) native.component = original }
-				} else {
-					const registration = { name: key, priority: -1, registrant: 'dsh-tavern' }
-					for (const field of ['inject', 'store', 'locale']) if (native[field] !== undefined) registration[field] = native[field]
-					dispose = slots.register(registration, TavernHostChatFlow)
-				}
+				dispose = slots.register(registration, function TavernHostChatFlow(props) {
+					return renderFlow(props, () => React.createElement(native.component, props))
+				})
 				activeEntry = native
 			} finally { installing = false }
 		}
