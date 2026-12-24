@@ -8,6 +8,8 @@ DSH Tavern 把扩展功能交给第三方 **DSH 插件**：文生图、文生视
 
 `contextCompaction: 1` 提供只读的上下文压缩设置查询 `getContextCompaction()`，用于需要知道酒馆自身压缩是否已关闭的记忆类插件；前后台各有独立的 `manual`、`rounds`、`percent`、`off` 模式，没有活动对局也能读取全局值。见[游戏 API](plugin-api-game.md)。
 
+`historyWindow: 1` 让插件为每次正文请求指定只携带最近多少轮已提交历史（`0` 为不带往轮原文），只裁剪发往模型的请求，不改存档、显示、结算和正常注入段落；与摘要卷、重生成和降级规则见[正文、结算与任务](plugin-api-prompt.md)。
+
 生图扩展另提供 `imageModels: 1`（查询已配置模型、指定来源和模型生成）、`imageLibrary: 1`（提供与查询人物、服装库），用法与数据契约见[生图模型与人物、服装库](plugin-api-data.md)。
 
 独立桌游或多角色玩法使用 `capabilities.gameMode === 1`：通过 `gameMode` 管理状态、行动和玩家投影，通过 `registerGameModeView` 提供大厅与整页界面，并可复用已注册成员的持久子代理。需要由外部 Opening 插件向目标卡 GameMode 交接冻结起始包并读回证明时，可探测 `capabilities.gameModeHandoff === 1`，由目标 `gameMode` 声明 `handoff` 适配器并通过 `ctx.tavern.gameModeHandoff` 完成首次初始化与只读读回。需要复用的轻量级快判（例如难度分级、门槛裁定或状态评估）时可探测 `capabilities.decisionJudge === 1`，直接调用宿主配置的决策模型接口 `decisionJudgeStatus()` 与 `judgeDecision(...)`。以上均见[玩法 API](plugin-api-game.md)和[浏览器 API](plugin-api-ui.md)。
