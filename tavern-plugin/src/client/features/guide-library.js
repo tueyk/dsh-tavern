@@ -515,11 +515,9 @@ function GuideLibraryTab(props) {
                     h("div", { className: "dsh-tavern-guide-entry-header" },
                         h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "停用" : "启用"),
                         h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
-                        String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null
-                    ),
-                    h("div", { className: "dsh-tavern-guide-body-row" },
-                        h("span", { className: "dsh-tavern-guide-body-summary" }, expanded ? "正文（" + entry.text.length + " 字）" : "正文已折叠（" + entry.text.length + " 字）"),
-                        h("button", { type: "button", className: "dsh-tavern-btn dsh-tavern-guide-body-toggle-button", "aria-expanded": expanded, onClick: function () { toggleBody(entry.id); } }, expanded ? "收起正文" : "展开正文")
+                        h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
+                        String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null,
+                        h("button", { type: "button", className: "dsh-tavern-guide-disclosure", "aria-expanded": expanded, "aria-label": expanded ? "收起正文" : "展开正文", title: expanded ? "收起正文" : "展开正文", onClick: function () { toggleBody(entry.id); } }, expanded ? "▼" : "▶")
                     ),
                     expanded ? h("p", { className: "dsh-tavern-guide-text" }, entry.text) : null
                 );

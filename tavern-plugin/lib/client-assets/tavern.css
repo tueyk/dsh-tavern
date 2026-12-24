@@ -4077,6 +4077,9 @@ html.dsh-tavern-hide-process [data-dsh-fork-session="play"] [data-chat-flow-kind
 .dsh-tavern-guide-entry.is-disabled { opacity: .62; }
 .dsh-tavern-guide-entry-header { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .dsh-tavern-guide-entry-header strong { font-weight: 600; overflow-wrap: anywhere; }
+.dsh-tavern-guide-entry-count { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1.5; white-space: nowrap; }
+.dsh-tavern-guide-disclosure { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1; cursor: pointer; }
+.dsh-tavern-guide-disclosure:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dsh-tavern-guide-status { padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); font-size: 11px; line-height: 18px; }
 .dsh-tavern-guide-tag { display: inline-block; padding: 0 6px; border-radius: 5px; border: 1px solid var(--dsw-alias-border-l2); color: var(--dsw-alias-label-secondary); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
 .dsh-tavern-guide-entry .dsh-tavern-guide-text { margin: 0; padding: 0; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 13px; line-height: 1.6; background: transparent; }
