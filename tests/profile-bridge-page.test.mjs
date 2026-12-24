@@ -50,6 +50,7 @@ async function mount(status, calls = [], options = {}) {
   const ctx = {
     locale: { bind: () => key => dictionaries.zh[key] ?? key, register: (_ns, value) => Object.assign(dictionaries, value) },
     connection: { rpc: { call: rpc } },
+    get: name => name === 'tavernLauncherUi' ? options.tavernLauncherUi : undefined,
     effect: run => run(),
     inject: (services, inject) => {
       assert.deepEqual(services, ['tavernUi'])
@@ -526,6 +527,31 @@ const managedStatus = {
   installation: { available: true, appDir: 'C:\\DSH\\apps\\dsh-tavern', profileDir: 'C:\\DSH\\profiles\\tavern', dataDir: 'C:\\DSH\\profile-data\\tavern', sharedHome: 'C:\\DSH' },
 }
 const namedButton = (page, text) => [...page.dom.window.document.querySelectorAll('button')].find(button => button.textContent === text)
+
+test('酒馆启动器版本行和关于弹窗优先显示正在运行的开发提交', async () => {
+  const tavern = { ...managedStatus, activeIsLink: true, linkTargetName: 'tavern', backups: ['desktop.fresh-test'] }
+  const base = 'a8061c89'.padEnd(40, '0'), running = '696a5c7d'.padEnd(40, 'a')
+  const update = {
+    phase: 'idle', canUpdate: true, currentVersion: '3.7.0', currentCommit: base,
+    runningCommit: running, runningDirty: true,
+  }
+  let aboutProps = null
+  const page = await mount(tavern, [], {
+    tavernLauncherUi: { AboutModal: props => { aboutProps = props; return null } },
+    rpc: async endpoint => ({ ok: true, value: endpoint === 'status' ? tavern : update }),
+  })
+  try {
+    assert.match(page.text(), /DSH Tavernv3\.7\.0 · 696a5c7d\+/)
+    assert.equal(page.text().includes('a8061c8'), false, 'installed baseline is not displayed as the running build')
+    const link = [...page.dom.window.document.querySelectorAll('.pb-builds a')].find(a => a.href.includes(running))
+    assert.ok(link)
+    assert.equal(link.title, `${running} · 含未提交的运行改动`)
+    await page.act(async () => namedButton(page, '关于 DSH Tavern').click())
+    assert.equal(aboutProps?.versionLabel, 'v3.7.0 · 696a5c7d+')
+  } finally {
+    await page.dispose()
+  }
+})
 
 test('Windows 独立酒馆显示更新检查和原生桌面更新指引', async () => {
   const status = { ...managedStatus, appKind: 'cli', desktopApp: false, desktopTavernWindow: true, activeName: 'tavern' }
