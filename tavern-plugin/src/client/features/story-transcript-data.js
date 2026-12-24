@@ -932,16 +932,21 @@ function createTavernStoryTranscriptDataModule(deps) {
 			}
 			const cached = force ? null : touch(key)
 			const cacheHit = cached && (!includeToolCalls || cached.includeToolCalls) ? cached : null
+			const targetKey = requestTargetKey(id, historyFrom, includeToolCalls)
+			const activePrefetch = !force ? prefetches.get(targetKey) : null
+			const waitingForPrefetch = Boolean(cacheHit && activePrefetch && activePrefetch.baseline === cacheHit)
 			// 缓存只负责首帧：玩家切走再切回时，这一局在别的视图里可能已经生成完，
 			// 宿主的流和 turn/end 都不会通知这里。命中缓存仍然继续读一次，落盘的
 			// 正文到位后替换这份旧快照（先上屏、后补读）；补读失败就留着缓存，
 			// 不把已经画出来的正文换成错误。
-			if (cacheHit) {
+			// 点击会话时侧栏已经为它发起了带旧签名的预取：预取在途期间不能先把旧
+			// 缓存（可能含已被重新生成替换的正文）上屏，等预取确认后再显示。
+			if (cacheHit && !waitingForPrefetch) {
 				const shown = ++ticket
 				publish(Object.assign({}, cacheHit, { ticket: shown }))
 			}
 			const current = ++ticket
-			if (cacheHit === null) {
+			if (cacheHit === null || waitingForPrefetch) {
 				publish({
 					sessionId: id,
 					historyFrom: historyFrom,
@@ -954,7 +959,6 @@ function createTavernStoryTranscriptDataModule(deps) {
 					ticket: current
 				})
 			}
-			const targetKey = requestTargetKey(id, historyFrom, includeToolCalls)
 			const minimumRevision = Number.isSafeInteger(readOptions?.minimumRevision) && readOptions.minimumRevision > 0
 				? readOptions.minimumRevision : 0
 			let pendingRequest = null
@@ -984,7 +988,6 @@ function createTavernStoryTranscriptDataModule(deps) {
 				if (result === undefined) {
 					pendingRequest = beginRequest(readOptions?.signal, targetKey, cacheHit)
 					signal = pendingRequest.signal
-					const activePrefetch = !force ? prefetches.get(targetKey) : null
 					const loadWork = activePrefetch && activePrefetch.baseline === cacheHit
 						? activePrefetch.loadPromise
 						: load(id, { historyFrom: historyFrom === null ? undefined : historyFrom,
@@ -1027,7 +1030,10 @@ function createTavernStoryTranscriptDataModule(deps) {
 				if (current !== ticket) return state
 				// 有缓存就已经有东西可看：后台补读失败不打扰玩家，缓存留着，
 				// 下一次切换、故事变更或 force 读取会再试。
-				if (cacheHit) return state
+				if (cacheHit) {
+					if (waitingForPrefetch && !state.transcript) publish(Object.assign({}, cacheHit, { ticket: current }))
+					return state
+				}
 				const preserve = state.sessionId === id && state.transcript
 				publish({ sessionId: id, historyFrom: historyFrom, status: 'error', transcript: preserve ? state.transcript : null,
 					view: preserve ? state.view : null, revision: preserve ? state.revision : null,
