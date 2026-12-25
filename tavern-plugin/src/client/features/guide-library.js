@@ -139,6 +139,7 @@ function GuideInGameSection(props) {
     const [draft, setDraft] = React.useState(null);
     const [expandedIds, setExpandedIds] = React.useState({});
     const [expandedSchemes, setExpandedSchemes] = React.useState({});
+    const [optimisticEnabled, setOptimisticEnabled] = React.useState({});
     const schemeIds = Array.from(new Set(guides.map(function (guide) { return guide && guide.schemeId; }).filter(Boolean)));
     const schemeKey = schemeIds.join("\u0000");
 
@@ -162,6 +163,17 @@ function GuideInGameSection(props) {
         window.addEventListener("dsh-tavern-data-changed", onData);
         return function () { active = false; window.removeEventListener("dsh-tavern-data-changed", onData); };
     }, [sessionId, schemeKey]);
+    React.useEffect(function () {
+        setOptimisticEnabled(function (current) {
+            let changed = false;
+            const next = Object.assign({}, current);
+            for (const item of guides) {
+                if (!item || !Object.prototype.hasOwnProperty.call(next, item.id)) continue;
+                if ((item.enabled !== false) === next[item.id]) { delete next[item.id]; changed = true; }
+            }
+            return changed ? next : current;
+        });
+    }, [guides]);
 
     function scopeOf(guide) { return guide && guide.schemeId ? "scheme:" + guide.schemeId : "local"; }
     function canMove(guide, delta) {
@@ -169,7 +181,7 @@ function GuideInGameSection(props) {
         const neighbor = guides[index + delta];
         return Boolean(neighbor && scopeOf(neighbor) === scopeOf(guide));
     }
-    async function perform(action, success, after) {
+    async function perform(action, success, after, onError) {
         if (busy) return;
         setBusy(true); setError(""); setNotice("");
         try {
@@ -178,16 +190,46 @@ function GuideInGameSection(props) {
             liveTavernView.invalidate(sessionId);
             if (success) setNotice(success);
         } catch (err) {
+            if (onError) onError();
             setError(tavernGuideErrorMessage(err));
         } finally {
             setBusy(false);
         }
     }
     function toggleEntry(guide, enabled) {
+        if (busy) return;
         const shared = Boolean(guide.schemeId);
+        const nextEnabled = enabled === true;
+        const grouped = Boolean(String(guide.group || "").trim());
+        const scope = scopeOf(guide);
+        const group = String(guide.group || "").trim();
+        const targets = guides.filter(function (item) {
+            if (!item) return false;
+            if (!grouped) return item.id === guide.id;
+            return scopeOf(item) === scope && String(item.group || "").trim() === group;
+        }).map(function (item) { return item.id; });
+        setOptimisticEnabled(function (current) {
+            const next = Object.assign({}, current);
+            for (const item of guides) {
+                if (!item) continue;
+                if (grouped) {
+                    if (scopeOf(item) !== scope || String(item.group || "").trim() !== group) continue;
+                } else if (item.id !== guide.id) continue;
+                const value = grouped ? (item.id === guide.id && nextEnabled) : nextEnabled;
+                if ((item.enabled !== false) === value) delete next[item.id];
+                else next[item.id] = value;
+            }
+            return next;
+        });
         return perform(function () {
-            return rpc("updateGuideEntry", { id: guide.id, enabled: enabled === true }, sessionId);
-        }, shared ? "已更新此角色卡的开关。" : "");
+            return rpc("updateGuideEntry", { id: guide.id, enabled: nextEnabled }, sessionId);
+        }, shared ? "已更新此角色卡的开关。" : "", null, function () {
+            setOptimisticEnabled(function (current) {
+                const next = Object.assign({}, current);
+                for (const id of targets) delete next[id];
+                return next;
+            });
+        });
     }
     function moveEntry(guide, direction) {
         return perform(function () {
@@ -259,7 +301,9 @@ function GuideInGameSection(props) {
         setExpandedSchemes(function (current) { return Object.assign({}, current, { [key]: !current[key] }); });
     }
     function renderEntry(guide, index) {
-        const enabled = guide.enabled !== false;
+        const enabled = Object.prototype.hasOwnProperty.call(optimisticEnabled, guide.id)
+            ? optimisticEnabled[guide.id]
+            : guide.enabled !== false;
         const grouped = Boolean(String(guide.group || "").trim());
         const radioName = "tavern-guide-" + sessionId + "-" + (guide.schemeId || "local") + "-" + encodeURIComponent(String(guide.group || ""));
         const editing = editingId === guide.id;
@@ -555,13 +599,13 @@ function GuideLibraryTab(props) {
     return h("div", { className: "dsh-tavern-user-profile" },
         h("div", { className: "dsh-tavern-status-head" },
             h("div", { className: "dsh-tavern-status-title" }, "Guide 库"),
-            h("div", { className: "dsh-tavern-guide-library-top-actions" },
+            h("div", { className: "dsh-tavern-guide-library-top-actions dsh-tavern-library-head-actions" },
                 h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing), onClick: createDraft }, "新建方案"),
                 h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function () { void refresh(); } }, "刷新")
             )
         ),
         h("div", { className: "dsh-tavern-user-profile-body" },
-            h("p", { className: "dsh-tavern-settings-desc" }, "Guide 会持续参与正文、候选项与后台变量结算。方案正文、顺序和增删由 Guide 库共享；启用和单选只是新加载的默认值，每张角色卡各自保存开关，同一张卡的所有对局共用。停用的条目不再进入提示词。"),
+            h("p", { className: "dsh-tavern-settings-desc" }, "开关和单选按角色卡保存，停用的条目不进入提示词。"),
             error ? h("p", { role: "alert", className: "dsh-tavern-guide-error" }, error) : null,
             notice ? h("p", { role: "status", className: "dsh-tavern-guide-notice" }, notice) : null,
             editing

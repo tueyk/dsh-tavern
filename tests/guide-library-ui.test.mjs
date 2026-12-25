@@ -88,6 +88,9 @@ test('Guide 库界面可直接进入新建与编辑，单选组只保留一条�
   assert.match(doc.body.textContent, /人称方案/)
   assert.match(doc.body.textContent, /默认启用 2 条/)
   assert.match(doc.body.textContent, /2 张卡使用/)
+  assert.match(doc.body.textContent, /开关和单选按角色卡保存，停用的条目不进入提示词。/)
+  assert.equal(doc.body.textContent.includes('Guide 会持续参与正文'), false, '精简说明删除冗余介绍')
+  assert.equal(doc.querySelector('.dsh-tavern-guide-library-top-actions').classList.contains('dsh-tavern-library-head-actions'), true, '新建方案与刷新放入标题行右侧')
   assert.equal(doc.body.textContent.includes('正文采用第一人称。'), false, '方案展示默认折叠正文')
   assert.equal(doc.body.textContent.includes('单选组：人称'), false, '方案默认折叠条目标签')
   assert.equal(doc.querySelector('.dsh-tavern-guide-entries'), null, '方案默认折叠条目列表')
@@ -241,4 +244,44 @@ test('局内 Guide 分组显示共享方案和本局条目，支持单选开关�
   const deleteButtons = [...doc.querySelectorAll('[aria-label="删除这条 Guide"]')]
   await act(async () => { click(h.dom, deleteButtons[deleteButtons.length - 1]); await flush() })
   assert.ok(calls.some(call => call.method === 'deleteGuide' && call.args.id === 'style'))
+})
+
+test('局内 Guide 开关立即显示新状态，保存失败时回退', async t => {
+  const calls = []
+  const pending = []
+  let rejectNext = false
+  const rpc = async (method, args, sessionId) => {
+    calls.push({ method, args, sessionId })
+    if (method === 'listGuideLibrary') return { items: [structuredClone(scheme)], usage: { [scheme.id]: 2 }, cardUsage: { [scheme.id]: 1 } }
+    if (method === 'updateGuideEntry') {
+      if (rejectNext) throw new Error('保存失败')
+      return new Promise(resolve => pending.push(resolve))
+    }
+    throw new Error('unexpected rpc ' + method)
+  }
+  const guides = schemeEntries.map(entry => ({ ...entry, schemeId: scheme.id, schemeName: scheme.name }))
+  const h = await mountComponent(t, 'GuideInGameSection', {
+    sessionId: 'game-one', guides, openGuideLibrary: () => {}
+  }, rpc)
+  const doc = h.dom.window.document
+  await act(async () => { click(h.dom, doc.querySelector('.fork-status-guide-block-toggle')) })
+  const radios = () => [...doc.querySelectorAll('input[type="radio"]')]
+  assert.deepEqual(radios().map(input => input.checked), [true, false, false])
+  await act(async () => { click(h.dom, radios()[1]); await flush() })
+  assert.deepEqual(radios().map(input => input.checked), [false, true, false], '请求未返回时单选组已显示新选择')
+  assert.equal(doc.body.textContent.includes('已更新此角色卡的开关。'), false)
+  await act(async () => { pending.shift()({ guides: [] }); await flush() })
+  assert.deepEqual(radios().map(input => input.checked), [false, true, false], '响应返回后保持新选择')
+  assert.ok(calls.some(call => call.method === 'updateGuideEntry' && call.args.id === 'p-second' && call.args.enabled === true))
+
+  const styleBox = doc.querySelector('input[type="checkbox"]')
+  await act(async () => { click(h.dom, styleBox); await flush() })
+  assert.equal(styleBox.checked, false, '普通条目也立即反映开关')
+  await act(async () => { pending.shift()({ guides: [] }); await flush() })
+
+  rejectNext = true
+  await act(async () => { click(h.dom, radios()[2]); await flush() })
+  assert.deepEqual(radios().map(input => input.checked), [true, false, false], '保存失败后恢复原选择')
+  assert.match(doc.body.textContent, /保存失败/)
+  assert.equal(pending.length, 0)
 })
