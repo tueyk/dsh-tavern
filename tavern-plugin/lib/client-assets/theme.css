@@ -727,29 +727,28 @@ textarea.fork-status-guide-input:focus { outline: none; border-color: color-mix(
 .dsh-tavern-guide-manager { display: flex; flex-direction: column; gap: 8px; margin-bottom: 8px; }
 .fork-status-guide-block { display: flex; flex-direction: column; gap: 6px; padding: 8px; border: 1px solid var(--fork-hairline); border-radius: 8px; }
 .fork-status-guide-block.is-shared { border-left: 3px solid var(--fork-accent, #6b8afd); }
-.fork-status-guide-block-head { display: flex; flex-direction: column; gap: 5px; }
-.fork-status-guide-block-title { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.45; }
-.fork-status-guide-block-title strong { font-weight: 600; overflow-wrap: anywhere; }
-.fork-status-guide-block-meta { color: var(--fork-ink-3); }
-.fork-status-guide-block-actions { display: flex; flex-wrap: wrap; gap: 6px; }
-.fork-status-guide-block-actions > button, .fork-status-guide-entry-tools > button, .fork-status-guide-enable input { box-sizing: border-box; }
-.fork-status-guide-block-actions > button, .fork-status-guide-entry-tools > button { min-height: 26px; padding: 2px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
-.fork-status-guide-block-actions > button:hover:not(:disabled), .fork-status-guide-entry-tools > button:hover:not(:disabled) { background: var(--fork-hover); color: var(--fork-ink); }
-.fork-status-guide-block-actions > button:disabled, .fork-status-guide-entry-tools > button:disabled { opacity: .45; cursor: default; }
+.fork-status-guide-block-head { display: flex; align-items: center; gap: 5px; }
+.fork-status-guide-block-title { display: flex; align-items: center; flex-wrap: nowrap; gap: 5px; min-width: 0; flex: 1; color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.45; }
+.fork-status-guide-block-title strong { min-width: 0; flex: 0 1 auto; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fork-status-guide-block-toggle { flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: 12px/1 var(--fork-font-ui); cursor: pointer; }
+.fork-status-guide-block-toggle:hover { background: var(--fork-hover); color: var(--fork-ink); }
+.fork-status-guide-block-action, .fork-status-guide-entry-tools > button, .fork-status-guide-entry-toggle { box-sizing: border-box; }
+.fork-status-guide-block-action, .fork-status-guide-entry-tools > button, .fork-status-guide-entry-toggle { flex: none; min-height: 24px; padding: 1px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
+.fork-status-guide-block-action { margin-left: auto; }
+.fork-status-guide-entry-toggle { border-color: transparent; }
+.fork-status-guide-block-action:hover:not(:disabled), .fork-status-guide-entry-tools > button:hover:not(:disabled), .fork-status-guide-entry-toggle:hover { background: var(--fork-hover); color: var(--fork-ink); }
+.fork-status-guide-block-action:disabled, .fork-status-guide-entry-tools > button:disabled { opacity: .45; cursor: default; }
 .fork-status-guide-entry { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px; background: var(--fork-hover); color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.5; }
 .fork-status-guide-entry.is-disabled { opacity: .62; }
-.fork-status-guide-entry-head { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
-.fork-status-guide-enable { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.fork-status-guide-entry-head { display: flex; align-items: center; flex-wrap: nowrap; gap: 5px; min-width: 0; }
+.fork-status-guide-enable { display: inline-flex; align-items: center; gap: 4px; flex: none; white-space: nowrap; cursor: pointer; }
 .fork-status-guide-enable input { margin: 0; }
-.fork-status-guide-tag { display: inline-block; padding: 0 5px; border: 1px solid var(--fork-hairline); border-radius: 5px; color: var(--fork-ink-3); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
+.fork-status-guide-tag { display: inline-block; flex: none; padding: 0 5px; border: 1px solid var(--fork-hairline); border-radius: 5px; color: var(--fork-ink-3); font-size: 11px; line-height: 18px; overflow-wrap: anywhere; }
 .fork-status-guide-tag.shared { border-color: color-mix(in srgb, var(--fork-accent, #6b8afd) 45%, var(--fork-hairline)); color: var(--fork-accent, #6b8afd); }
-.fork-status-guide-entry-tools { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-left: auto; }
-.fork-status-guide-entry-body strong { display: block; margin-bottom: 2px; font-weight: 600; overflow-wrap: anywhere; }
-.fork-status-guide-entry-body p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.fork-status-guide-body-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 3px; }
-.fork-status-guide-body-summary { color: var(--fork-ink-3); }
-.fork-status-guide-body-toggle > button { flex: none; min-height: 24px; padding: 1px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
-.fork-status-guide-body-toggle > button:hover { background: var(--fork-hover); color: var(--fork-ink); }
+.fork-status-guide-entry-title { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.fork-status-guide-entry-count { flex: none; color: var(--fork-ink-3); white-space: nowrap; }
+.fork-status-guide-entry-tools { display: inline-flex; flex: none; flex-wrap: nowrap; gap: 4px; margin-left: auto; }
+.fork-status-guide-entry-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
 .fork-status-guide-edit { display: grid; gap: 6px; margin-top: 4px; }
 .dsh-tavern-guide-field { box-sizing: border-box; width: 100%; padding: 6px 8px; border: 1px solid var(--fork-hairline); border-radius: 7px; background: transparent; color: var(--fork-ink); font: var(--fork-fs-meta)/1.5 var(--fork-font-ui); }
 .dsh-tavern-guide-field:focus { outline: none; border-color: color-mix(in srgb, var(--fork-accent, #6b8afd) 60%, var(--fork-hairline)); }

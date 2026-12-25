@@ -4071,6 +4071,8 @@ html.dsh-tavern-hide-process [data-dsh-fork-session="play"] [data-chat-flow-kind
 .dsh-tavern-guide-library-heading-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .dsh-tavern-guide-heading { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .dsh-tavern-guide-heading h3 { margin: 0; }
+.dsh-tavern-guide-scheme-toggle { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 24px; height: 24px; margin-left: auto; padding: 0; border: 0; border-radius: 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 1; cursor: pointer; }
+.dsh-tavern-guide-scheme-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dsh-tavern-guide-library-meta { color: var(--dsw-alias-label-secondary); font-size: 12px; }
 .dsh-tavern-guide-entries { display: grid; gap: 8px; padding: 0; margin: 10px 0; list-style: none; }
 .dsh-tavern-guide-entry { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--dsw-alias-bg-layer-2, var(--dsw-alias-interactive-bg-hover)); }
@@ -4652,7 +4654,7 @@ details.dsh-tavern-help:not([open]) { padding-bottom: 0; }
 .dsh-tavern-user-profile .dsh-tavern-guide-library { margin: 0 0 8px; padding: 12px 14px; border-radius: 12px; background: var(--dsw-specific-input-major); }
 .dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-heading { margin-bottom: 6px; }
 .dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-heading h3 { font-size: 14px; font-weight: 600; }
-.dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-heading > button { height: 26px; margin-left: auto; padding: 0 8px; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); }
+.dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-heading > .dsh-tavern-guide-scheme-toggle { width: 24px; height: 24px; margin-left: auto; padding: 0; border: 0; background: transparent; color: var(--dsw-alias-label-tertiary); }
 .dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
 .dsh-tavern-user-profile .dsh-tavern-guide-library .dsh-tavern-guide-actions > button { flex: none; width: auto; min-height: 0; }
 .dsh-tavern-user-profile .dsh-tavern-guide-library details > summary { font-size: 12px; color: var(--dsw-alias-label-secondary); }

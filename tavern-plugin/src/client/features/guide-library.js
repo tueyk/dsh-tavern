@@ -138,6 +138,7 @@ function GuideInGameSection(props) {
     const [editingId, setEditingId] = React.useState("");
     const [draft, setDraft] = React.useState(null);
     const [expandedIds, setExpandedIds] = React.useState({});
+    const [expandedSchemes, setExpandedSchemes] = React.useState({});
     const schemeIds = Array.from(new Set(guides.map(function (guide) { return guide && guide.schemeId; }).filter(Boolean)));
     const schemeKey = schemeIds.join("\u0000");
 
@@ -162,12 +163,6 @@ function GuideInGameSection(props) {
         return function () { active = false; window.removeEventListener("dsh-tavern-data-changed", onData); };
     }, [sessionId, schemeKey]);
 
-    function activeGameCountOf(block) {
-        return block.schemeId && Number(usage[block.schemeId]) > 0 ? Number(usage[block.schemeId]) : 0;
-    }
-    function activeCardCountOf(block) {
-        return block.schemeId && Number(cardUsage[block.schemeId]) > 0 ? Number(cardUsage[block.schemeId]) : 0;
-    }
     function scopeOf(guide) { return guide && guide.schemeId ? "scheme:" + guide.schemeId : "local"; }
     function canMove(guide, delta) {
         const index = guides.findIndex(function (item) { return item && item.id === guide.id; });
@@ -260,6 +255,9 @@ function GuideInGameSection(props) {
     function toggleExpanded(id) {
         setExpandedIds(function (current) { return Object.assign({}, current, { [id]: !current[id] }); });
     }
+    function toggleScheme(key) {
+        setExpandedSchemes(function (current) { return Object.assign({}, current, { [key]: !current[key] }); });
+    }
     function renderEntry(guide, index) {
         const enabled = guide.enabled !== false;
         const grouped = Boolean(String(guide.group || "").trim());
@@ -267,6 +265,7 @@ function GuideInGameSection(props) {
         const editing = editingId === guide.id;
         const expanded = Boolean(expandedIds[guide.id]);
         const bodyLength = String(guide.text || "").length;
+        const title = String(guide.title || "").trim();
         const control = h("input", grouped
             ? { type: "radio", name: radioName, checked: enabled, disabled: busy || editing, title: guide.schemeId ? "此选择由同一角色卡的所有对局共用" : undefined,
                 "aria-label": enabled ? "当前选中" : "选中此条", onChange: function () { if (!enabled) void toggleEntry(guide, true); } }
@@ -276,7 +275,9 @@ function GuideInGameSection(props) {
             h("div", { className: "fork-status-guide-entry-head" },
                 h("label", { className: "fork-status-guide-enable", title: guide.schemeId ? "开关和单选按角色卡保存，同一张卡的所有对局共用" : undefined }, control, grouped ? (enabled ? "本组选中" : "未选中") : (enabled ? "启用" : "停用")),
                 String(guide.group || "").trim() ? h("span", { className: "fork-status-guide-tag" }, "单选组：" + guide.group) : null,
-                guide.schemeId ? h("span", { className: "fork-status-guide-tag shared" }, "共享") : null,
+                title ? h("strong", { className: "fork-status-guide-entry-title" }, title) : null,
+                h("span", { className: "fork-status-guide-entry-count" }, bodyLength + " 字"),
+                h("button", { type: "button", className: "fork-status-guide-entry-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起正文" : "展开正文", title: expanded ? "收起正文" : "展开正文", onClick: function () { toggleExpanded(guide.id); } }, expanded ? "收起正文" : "展开正文"),
                 h("span", { className: "fork-status-guide-entry-tools" },
                     h("button", { type: "button", disabled: busy || editing || !canMove(guide, -1), title: guide.schemeId ? "上移（方案顺序同步到所有使用对局）" : "上移", "aria-label": "上移这条 Guide", onClick: function () { void moveEntry(guide, "up"); } }, "↑"),
                     h("button", { type: "button", disabled: busy || editing || !canMove(guide, 1), title: guide.schemeId ? "下移（方案顺序同步到所有使用对局）" : "下移", "aria-label": "下移这条 Guide", onClick: function () { void moveEntry(guide, "down"); } }, "↓"),
@@ -284,34 +285,22 @@ function GuideInGameSection(props) {
                     h("button", { type: "button", disabled: busy || editing, title: guide.schemeId ? "删除共享条目" : "删除本局条目", "aria-label": "删除这条 Guide", onClick: function () { void deleteEntry(guide); } }, "删除")
                 )
             ),
-            editing ? renderEditor(guide) : h("div", { className: "fork-status-guide-entry-body" },
-                String(guide.title || "").trim() ? h("strong", null, guide.title) : null,
-                h("div", { className: "fork-status-guide-body-toggle" },
-                    h("span", { className: "fork-status-guide-body-summary" }, expanded ? "正文（" + bodyLength + " 字）" : "正文已折叠（" + bodyLength + " 字）"),
-                    h("button", { type: "button", "aria-expanded": expanded, onClick: function () { toggleExpanded(guide.id); } }, expanded ? "收起正文" : "展开正文")
-                ),
-                expanded ? h("p", null, guide.text) : null
-            )
+            editing ? renderEditor(guide) : (expanded ? h("p", { className: "fork-status-guide-entry-text" }, guide.text) : null)
         );
     }
     const blocks = tavernGuideBlocks(guides);
     return h("div", { className: "dsh-tavern-guide-manager", "data-guide-manager": "session" },
         blocks.map(function (block) {
-            const used = activeGameCountOf(block);
-            const cards = activeCardCountOf(block);
+            const expanded = block.local ? true : Boolean(expandedSchemes[block.key]);
             return h("div", { key: block.key, className: "fork-status-guide-block" + (block.local ? " is-local" : " is-shared") },
                 h("div", { className: "fork-status-guide-block-head" },
                     h("div", { className: "fork-status-guide-block-title" },
+                        block.local ? null : h("button", { type: "button", className: "fork-status-guide-block-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起方案" : "展开方案", title: expanded ? "收起方案" : "展开方案", onClick: function () { toggleScheme(block.key); } }, expanded ? "▼" : "▶"),
                         block.local ? h("span", null, "本局单独条目") : h("strong", null, block.schemeName || "共享方案"),
-                        block.local ? null : h("span", { className: "fork-status-guide-tag shared" }, "内容共享"),
-                        block.local ? null : h("span", { className: "fork-status-guide-block-meta" }, (cards > 0 || used > 0 ? (cards > 0 ? cards + " 张卡" : used + " 局") + "使用 · " : "") + "开关随角色卡")
-                    ),
-                    block.local ? null : h("div", { className: "fork-status-guide-block-actions" },
-                        h("button", { type: "button", disabled: busy, onClick: props.openGuideLibrary }, "打开 Guide 库 ↗"),
-                        h("button", { type: "button", disabled: busy, onClick: function () { void unlinkScheme(block); } }, "从本局移除")
+                        block.local ? null : h("button", { type: "button", className: "fork-status-guide-block-action", disabled: busy, onClick: function () { void unlinkScheme(block); } }, "从本局移除")
                     )
                 ),
-                block.entries.map(function (item) { return renderEntry(item.guide, item.index); })
+                expanded ? block.entries.map(function (item) { return renderEntry(item.guide, item.index); }) : null
             );
         }),
         error ? h("p", { role: "alert", className: "fork-status-guide-error" }, error) : null,
@@ -331,6 +320,7 @@ function GuideLibraryTab(props) {
     const [error, setError] = React.useState("");
     const [notice, setNotice] = React.useState("");
     const [expandedBodies, setExpandedBodies] = React.useState({});
+    const [expandedSchemes, setExpandedSchemes] = React.useState({});
 
     async function refresh() {
         setError("");
@@ -362,6 +352,9 @@ function GuideLibraryTab(props) {
     }
     function toggleBody(id) {
         setExpandedBodies(function (current) { return Object.assign({}, current, { [id]: !current[id] }); });
+    }
+    function toggleScheme(id) {
+        setExpandedSchemes(function (current) { return Object.assign({}, current, { [id]: !current[id] }); });
     }
     function addDraftEntry() {
         const id = tavernGuideClientId();
@@ -528,30 +521,34 @@ function GuideLibraryTab(props) {
         const count = Number(usage[item.id]) || 0;
         const cardCount = Number(cardUsage[item.id]) || 0;
         const active = item.entries.filter(function (entry) { return entry.enabled !== false; }).length;
+        const expanded = Boolean(expandedSchemes[item.id]);
         return h("section", { key: item.id, className: "dsh-tavern-guide-library" },
             h("div", { className: "dsh-tavern-guide-heading" },
                 h("h3", null, item.name),
-                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 默认启用 " + active + " 条" + ((cardCount > 0 || count > 0) ? " · " + (cardCount > 0 ? cardCount + " 张卡" : count + " 局") + "使用" : ""))
+                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 默认启用 " + active + " 条" + ((cardCount > 0 || count > 0) ? " · " + (cardCount > 0 ? cardCount + " 张卡" : count + " 局") + "使用" : "")),
+                h("button", { type: "button", className: "dsh-tavern-guide-scheme-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起方案" : "展开方案", title: expanded ? "收起方案" : "展开方案", onClick: function () { toggleScheme(item.id); } }, expanded ? "▼" : "▶")
             ),
-            h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry, index) {
-                const expanded = Boolean(expandedBodies[entry.id]);
-                return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
-                    h("div", { className: "dsh-tavern-guide-entry-header" },
-                        h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "默认停用" : "默认启用"),
-                        h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
-                        h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
-                        String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null,
-                        h("button", { type: "button", className: "dsh-tavern-guide-disclosure", "aria-expanded": expanded, "aria-label": expanded ? "收起正文" : "展开正文", title: expanded ? "收起正文" : "展开正文", onClick: function () { toggleBody(entry.id); } }, expanded ? "▼" : "▶")
-                    ),
-                    expanded ? h("p", { className: "dsh-tavern-guide-text" }, entry.text) : null
-                );
-            })),
-            h("div", { className: "dsh-tavern-guide-actions" },
-                h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing) || !sessionId, onClick: function () { void loadItem(item); } }, "加载到本局"),
-                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), onClick: function () { editItem(item); } }, "编辑方案"),
-                h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), title: "创建独立方案；修改副本不会影响原方案", onClick: function () { void duplicateItem(item); } }, "复制方案"),
-                h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy || Boolean(editing), onClick: function () { void removeItem(item); } }, "删除方案")
-            )
+            expanded ? h(React.Fragment, null,
+                h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry, index) {
+                    const entryExpanded = Boolean(expandedBodies[entry.id]);
+                    return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
+                        h("div", { className: "dsh-tavern-guide-entry-header" },
+                            h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "默认停用" : "默认启用"),
+                            h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
+                            h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
+                            String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null,
+                            h("button", { type: "button", className: "dsh-tavern-guide-disclosure", "aria-expanded": entryExpanded, "aria-label": entryExpanded ? "收起正文" : "展开正文", title: entryExpanded ? "收起正文" : "展开正文", onClick: function () { toggleBody(entry.id); } }, entryExpanded ? "▼" : "▶")
+                        ),
+                        entryExpanded ? h("p", { className: "dsh-tavern-guide-text" }, entry.text) : null
+                    );
+                })),
+                h("div", { className: "dsh-tavern-guide-actions" },
+                    h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing) || !sessionId, onClick: function () { void loadItem(item); } }, "加载到本局"),
+                    h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), onClick: function () { editItem(item); } }, "编辑方案"),
+                    h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), title: "创建独立方案；修改副本不会影响原方案", onClick: function () { void duplicateItem(item); } }, "复制方案"),
+                    h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy || Boolean(editing), onClick: function () { void removeItem(item); } }, "删除方案")
+                )
+            ) : null
         );
     }
 
