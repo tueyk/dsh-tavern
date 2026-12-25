@@ -308,7 +308,6 @@ function GuideInGameSection(props) {
         const radioName = "tavern-guide-" + sessionId + "-" + (guide.schemeId || "local") + "-" + encodeURIComponent(String(guide.group || ""));
         const editing = editingId === guide.id;
         const expanded = Boolean(expandedIds[guide.id]);
-        const bodyLength = String(guide.text || "").length;
         const title = String(guide.title || "").trim();
         const control = h("input", grouped
             ? { type: "radio", name: radioName, checked: enabled, disabled: busy || editing, title: guide.schemeId ? "此选择由同一角色卡的所有对局共用" : undefined,
@@ -317,11 +316,10 @@ function GuideInGameSection(props) {
                 "aria-label": enabled ? "停用这条 Guide" : "启用这条 Guide", onChange: function (event) { void toggleEntry(guide, event.target.checked); } });
         return h("div", { key: guide.id || index, className: "fork-status-guide-entry" + (enabled ? "" : " is-disabled") },
             h("div", { className: "fork-status-guide-entry-head" },
-                h("label", { className: "fork-status-guide-enable", title: guide.schemeId ? "开关和单选按角色卡保存，同一张卡的所有对局共用" : undefined }, control, grouped ? (enabled ? "本组选中" : "未选中") : (enabled ? "启用" : "停用")),
-                String(guide.group || "").trim() ? h("span", { className: "fork-status-guide-tag" }, "单选组：" + guide.group) : null,
+                h("label", { className: "fork-status-guide-enable", title: guide.schemeId ? "开关和单选按角色卡保存，同一张卡的所有对局共用" : undefined }, control),
+                String(guide.group || "").trim() ? h("span", { className: "fork-status-guide-tag" }, guide.group) : null,
                 title ? h("strong", { className: "fork-status-guide-entry-title" }, title) : null,
-                h("span", { className: "fork-status-guide-entry-count" }, bodyLength + " 字"),
-                h("button", { type: "button", className: "fork-status-guide-entry-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起正文" : "展开正文", title: expanded ? "收起正文" : "展开正文", onClick: function () { toggleExpanded(guide.id); } }, expanded ? "收起正文" : "展开正文"),
+                h("button", { type: "button", className: "fork-status-guide-entry-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起正文" : "展开正文", title: expanded ? "收起正文" : "展开正文", onClick: function () { toggleExpanded(guide.id); } }, expanded ? "▼" : "▶"),
                 h("span", { className: "fork-status-guide-entry-tools" },
                     h("button", { type: "button", disabled: busy || editing || !canMove(guide, -1), title: guide.schemeId ? "上移（方案顺序同步到所有使用对局）" : "上移", "aria-label": "上移这条 Guide", onClick: function () { void moveEntry(guide, "up"); } }, "↑"),
                     h("button", { type: "button", disabled: busy || editing || !canMove(guide, 1), title: guide.schemeId ? "下移（方案顺序同步到所有使用对局）" : "下移", "aria-label": "下移这条 Guide", onClick: function () { void moveEntry(guide, "down"); } }, "↓"),

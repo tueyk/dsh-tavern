@@ -735,7 +735,7 @@ textarea.fork-status-guide-input:focus { outline: none; border-color: color-mix(
 .fork-status-guide-block-action, .fork-status-guide-entry-tools > button, .fork-status-guide-entry-toggle { box-sizing: border-box; }
 .fork-status-guide-block-action, .fork-status-guide-entry-tools > button, .fork-status-guide-entry-toggle { flex: none; min-height: 24px; padding: 1px 8px; border: 1px solid var(--fork-hairline); border-radius: 6px; background: transparent; color: var(--fork-ink-3); font: var(--fork-fs-meta)/1.4 var(--fork-font-ui); cursor: pointer; }
 .fork-status-guide-block-action { margin-left: auto; }
-.fork-status-guide-entry-toggle { border-color: transparent; }
+.fork-status-guide-entry-toggle { width: 24px; padding: 0; border-color: transparent; font-size: 12px; }
 .fork-status-guide-block-action:hover:not(:disabled), .fork-status-guide-entry-tools > button:hover:not(:disabled), .fork-status-guide-entry-toggle:hover { background: var(--fork-hover); color: var(--fork-ink); }
 .fork-status-guide-block-action:disabled, .fork-status-guide-entry-tools > button:disabled { opacity: .45; cursor: default; }
 .fork-status-guide-entry { display: flex; flex-direction: column; gap: 4px; padding: 6px 8px; border-radius: 7px; background: var(--fork-hover); color: var(--fork-ink); font-size: var(--fork-fs-meta); line-height: 1.5; }
