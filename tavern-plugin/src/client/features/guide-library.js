@@ -567,29 +567,29 @@ function GuideLibraryTab(props) {
         return h("section", { key: item.id, className: "dsh-tavern-guide-library" },
             h("div", { className: "dsh-tavern-guide-heading" },
                 h("h3", null, item.name),
-                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 默认启用 " + active + " 条" + ((cardCount > 0 || count > 0) ? " · " + (cardCount > 0 ? cardCount + " 张卡" : count + " 局") + "使用" : "")),
+                h("span", { className: "dsh-tavern-guide-library-meta" }, item.entries.length + " 条 · 启用 " + active + " 条" + ((cardCount > 0 || count > 0) ? " · " + (cardCount > 0 ? cardCount + " 张卡" : count + " 局") + "使用" : "")),
                 h("button", { type: "button", className: "dsh-tavern-guide-scheme-toggle", "aria-expanded": expanded, "aria-label": expanded ? "收起方案" : "展开方案", title: expanded ? "收起方案" : "展开方案", onClick: function () { toggleScheme(item.id); } }, expanded ? "▼" : "▶")
             ),
             expanded ? h(React.Fragment, null,
-                h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry, index) {
-                    const entryExpanded = Boolean(expandedBodies[entry.id]);
-                    return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
-                        h("div", { className: "dsh-tavern-guide-entry-header" },
-                            h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "默认停用" : "默认启用"),
-                            h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
-                            h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
-                            String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, "单选组：" + entry.group) : null,
-                            h("button", { type: "button", className: "dsh-tavern-guide-disclosure", "aria-expanded": entryExpanded, "aria-label": entryExpanded ? "收起正文" : "展开正文", title: entryExpanded ? "收起正文" : "展开正文", onClick: function () { toggleBody(entry.id); } }, entryExpanded ? "▼" : "▶")
-                        ),
-                        entryExpanded ? h("p", { className: "dsh-tavern-guide-text" }, entry.text) : null
-                    );
-                })),
                 h("div", { className: "dsh-tavern-guide-actions" },
                     h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing) || !sessionId, onClick: function () { void loadItem(item); } }, "加载到本局"),
                     h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), onClick: function () { editItem(item); } }, "编辑方案"),
                     h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy || Boolean(editing), title: "创建独立方案；修改副本不会影响原方案", onClick: function () { void duplicateItem(item); } }, "复制方案"),
                     h("button", { type: "button", className: "dsh-tavern-btn danger", disabled: busy || Boolean(editing), onClick: function () { void removeItem(item); } }, "删除方案")
-                )
+                ),
+                h("ul", { className: "dsh-tavern-guide-entries" }, item.entries.map(function (entry, index) {
+                    const entryExpanded = Boolean(expandedBodies[entry.id]);
+                    return h("li", { key: entry.id, className: "dsh-tavern-guide-entry" + (entry.enabled === false ? " is-disabled" : "") },
+                        h("div", { className: "dsh-tavern-guide-entry-header" },
+                            h("span", { className: "dsh-tavern-guide-status" }, entry.enabled === false ? "停用" : "启用"),
+                            h("strong", null, String(entry.title || "").trim() || "条目 " + (index + 1)),
+                            h("span", { className: "dsh-tavern-guide-entry-count" }, entry.text.length + " 字"),
+                            String(entry.group || "").trim() ? h("span", { className: "dsh-tavern-guide-tag" }, String(entry.group).trim()) : null,
+                            h("button", { type: "button", className: "dsh-tavern-guide-disclosure", "aria-expanded": entryExpanded, "aria-label": entryExpanded ? "收起正文" : "展开正文", title: entryExpanded ? "收起正文" : "展开正文", onClick: function () { toggleBody(entry.id); } }, entryExpanded ? "▼" : "▶")
+                        ),
+                        entryExpanded ? h("p", { className: "dsh-tavern-guide-text" }, entry.text) : null
+                    );
+                }))
             ) : null
         );
     }
