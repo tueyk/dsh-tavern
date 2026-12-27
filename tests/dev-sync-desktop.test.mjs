@@ -5,6 +5,7 @@ import { cpSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync,
 import os from 'node:os'
 import path from 'node:path'
 import { syncDesktop } from '../bin/dev-sync-desktop.mjs'
+import { DEV_RUNTIME_MARKER_FILE } from '../bin/dev-runtime-marker.mjs'
 import { removeTreeSync } from '../bin/portable-fs.mjs'
 
 test('copies tracked and uncommitted runtime files while preserving desktop data and dependencies', t => {
@@ -31,6 +32,37 @@ test('copies tracked and uncommitted runtime files while preserving desktop data
   assert.equal(readFileSync(path.join(target, 'presets/skills/game/references/api.md'), 'utf8'), 'runtime reference')
   assert.equal(readFileSync(path.join(target, 'data/save.json'), 'utf8'), 'saved game')
   assert.equal(readFileSync(path.join(target, 'node_modules/library.js'), 'utf8'), 'installed dependency')
+})
+
+test('desktop dev-sync records the delivered source commit and dirty runtime state for display', t => {
+  const parent = realpathSync(os.tmpdir()), root = mkdtempSync(path.join(parent, 'desktop-sync-marker-'))
+  t.after(() => { assert.equal(path.dirname(realpathSync(root)), parent); removeTreeSync(root) })
+  const sourceRoot = path.join(root, 'dev'), target = path.join(root, 'desktop'), home = path.join(root, 'home')
+  const put = (base, name, text) => { mkdirSync(path.dirname(path.join(base, name)), { recursive: true }); writeFileSync(path.join(base, name), text) }
+  const base = '1'.repeat(40)
+  put(sourceRoot, 'package.json', JSON.stringify({ name: 'dsh-profile-tavern', version: '3.7.0' }))
+  put(sourceRoot, 'tavern-plugin/packages/dsh-tavern/client.js', 'running code')
+  put(target, 'package.json', JSON.stringify({ name: 'dsh-profile-tavern', version: '3.7.0' }))
+  put(target, '.dsh-tavern-release.json', JSON.stringify({ commit: base }))
+  put(home, 'profiles/tavern/package.json', JSON.stringify({ dshTavern: { host: 'desktop', source: target } }))
+  const git = (...args) => spawnSync('git', args, { cwd: sourceRoot, encoding: 'utf8' })
+  assert.equal(git('init', '-q').status, 0)
+  assert.equal(git('add', '.').status, 0)
+  assert.equal(git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'dev').status, 0)
+  const commit = git('rev-parse', 'HEAD').stdout.trim()
+
+  syncDesktop({ sourceRoot, home, build: false })
+  let marker = JSON.parse(readFileSync(path.join(target, DEV_RUNTIME_MARKER_FILE), 'utf8'))
+  assert.equal(marker.commit, commit)
+  assert.equal(marker.dirty, false)
+  assert.equal(marker.basedOnRelease, base)
+
+  put(sourceRoot, 'tavern-plugin/packages/dsh-tavern/client.js', 'uncommitted running code')
+  syncDesktop({ sourceRoot, home, build: false })
+  marker = JSON.parse(readFileSync(path.join(target, DEV_RUNTIME_MARKER_FILE), 'utf8'))
+  assert.equal(marker.commit, commit)
+  assert.equal(marker.dirty, true)
+  assert.equal(marker.basedOnRelease, base)
 })
 
 test('achievement sync refreshes the launcher and the active bundled plugin while preserving its records and disabled state', t => {

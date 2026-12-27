@@ -27,7 +27,7 @@ function render({ draft = "", busy = false, guides = [] } = {}) {
     EmptyState: () => {}, TavernDebugButton: () => {}, TavernBackgroundWait: () => {}, TavernBackgroundRunsLink: () => {},
     TavernSaveUpgrade: () => {}, TavernCardAppDock: () => {}, TavernPluginTasks: () => {}, TavernPluginStatusSections: () => {},
     TavernMvuVariables: () => {}, TavernLazyDetails: () => {}, ScriptNavigation: () => {},
-    BoundScriptJoin: () => {}, StoryGraphStatusSection: () => {}
+    BoundScriptJoin: () => {}, StoryGraphStatusSection: () => {}, GuideInGameSection: () => null
   }
   const component = vm.runInNewContext('(' + source.slice(start, node.end) + ')', context)
   const tree = component({

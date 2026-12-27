@@ -66,8 +66,10 @@ window.__ModuleLoader__.load({
       achievementMotto: '愿每一次游玩，都有星光作伴',
       achievementCharUnit: '字',
       installedBuild: '当前安装',
+      runningBuild: '当前运行',
       latestBuild: '最新发布',
       unknownBuild: '构建未知',
+      dirtyBuild: '含未提交的运行改动',
       unchecked: '尚未检查',
       checkUpdate: '检查更新',
       checkingUpdate: '正在检查更新…',
@@ -223,8 +225,10 @@ window.__ModuleLoader__.load({
       achievementMemento: 'DSHTavern Memento',
       achievementCharUnit: 'characters',
       installedBuild: 'Installed build',
+      runningBuild: 'Running build',
       latestBuild: 'Latest release',
       unknownBuild: 'Unknown build',
+      dirtyBuild: 'Uncommitted runtime changes',
       unchecked: 'Not checked yet',
       checkUpdate: 'Check for updates',
       checkingUpdate: 'Checking for updates…',
@@ -401,11 +405,14 @@ window.__ModuleLoader__.load({
 
     const updateInProgress = phase => ['running', 'cancelling', 'blocked'].includes(phase)
 
-    function renderBuild(t, version, commit) {
+    function renderBuild(t, version, commit, dirty = false) {
+      const valid = /^[0-9a-f]{40}$/i.test(commit || '')
       return h(React.Fragment, null,
         version && version !== 'unknown' ? `v${version} · ` : null,
-        /^[0-9a-f]{40}$/i.test(commit || '')
-          ? h('a', { href: `https://github.com/flizzywine/dsh-tavern/commit/${commit}`, target: '_blank', rel: 'noreferrer', title: commit }, h('code', null, commit.slice(0, 8)))
+        valid
+          ? h('a', { href: `https://github.com/flizzywine/dsh-tavern/commit/${commit}`, target: '_blank', rel: 'noreferrer',
+              title: dirty ? `${commit} · ${t('dirtyBuild')}` : commit },
+              h('code', null, commit.slice(0, 8) + (dirty ? '+' : '')))
           : t('unknownBuild'))
     }
 
@@ -1028,12 +1035,17 @@ window.__ModuleLoader__.load({
             h('h3', null, t(showUpdates ? 'updates' : 'versions')),
             AboutModal ? h('button', { type: 'button', className: 'pb-btn pb-btn-quiet', 'aria-haspopup': 'dialog', onClick: () => setAboutOpen(true) }, t('about')) : null),
           h('dl', { className: 'pb-builds' },
-            h('dt', null, 'DSH Tavern'), h('dd', null, update ? renderBuild(t, update.currentVersion, update.currentCommit) : '—'),
+            h('dt', null, 'DSH Tavern'), h('dd', null, update
+              ? renderBuild(t, update.currentVersion, update.runningCommit || update.currentCommit, Boolean(update.runningCommit && update.runningDirty))
+              : '—'),
             HostCompatibility ? h(HostCompatibility) : null,
             status?.launcherVersion ? h(React.Fragment, null, h('dt', null, t('launcherVersion')), h('dd', null, `v${status.launcherVersion}`)) : null,
             status?.nodeVersion ? h(React.Fragment, null, h('dt', null, 'Node.js'), h('dd', null, `v${status.nodeVersion}`)) : null),
           AboutModal ? h(AboutModal, { open: aboutOpen, onClose: () => setAboutOpen(false),
-            versionLabel: update?.currentVersion && update.currentVersion !== 'unknown' ? `v${update.currentVersion}` : undefined }) : h('p', { className: 'pb-links' },
+            versionLabel: update?.currentVersion && update.currentVersion !== 'unknown'
+              ? `v${update.currentVersion}` + (update.runningCommit
+                ? ` · ${update.runningCommit.slice(0, 8)}${update.runningDirty ? '+' : ''}` : '')
+              : undefined }) : h('p', { className: 'pb-links' },
             h('a', { href: 'https://github.com/flizzywine/dsh-tavern', target: '_blank', rel: 'noreferrer' }, t('about')),
             ' · ', h('a', { href: 'https://github.com/flizzywine/dsh-tavern/blob/main/THIRD_PARTY_NOTICES.md', target: '_blank', rel: 'noreferrer' }, t('notices'))),
           packageManaged ? h('p', { className: 'pb-sub', role: 'status' }, t('packageManaged')) : null,
@@ -1070,7 +1082,9 @@ window.__ModuleLoader__.load({
           offlineReview ? h('div', { className: 'pb-review', role: 'group', 'aria-label': t('offlineConfirmTitle') },
             h('strong', null, t('offlineConfirmTitle')),
             h('dl', { className: 'pb-builds' },
-              h('dt', null, t('installedBuild')), h('dd', null, renderBuild(t, offlineReview.inspection?.currentVersion, offlineReview.inspection?.currentCommit)),
+            h('dt', null, t('installedBuild')), h('dd', null, renderBuild(t, offlineReview.inspection?.currentVersion, offlineReview.inspection?.currentCommit)),
+            update?.runningCommit ? h(React.Fragment, null,
+              h('dt', null, t('runningBuild')), h('dd', null, renderBuild(t, update.currentVersion, update.runningCommit, Boolean(update.runningDirty)))) : null,
               h('dt', null, t('offlineTargetBuild')), h('dd', null, renderBuild(t, offlineReview.inspection?.version, offlineReview.inspection?.revision),
                 ' · ', t(offlineReview.inspection?.relation === 'downgrade' ? 'offlineDowngrade' : offlineReview.inspection?.relation === 'reinstall' ? 'offlineReinstall' : 'offlineUpgrade'))),
             offlineReview.inspection?.relation === 'downgrade' ? h('p', { className: 'pb-error', role: 'alert' }, t('offlineDowngradeWarn')) : null,

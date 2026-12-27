@@ -102,6 +102,58 @@ test('缓存命中且服务端回 unchanged 时不重新发布快照', async () 
 	unsubscribe()
 })
 
+test('点开会话时在途预取未确认前不先显示旧缓存，确认后直接显示新正文', async () => {
+	const data = loadDataModule()
+	let loads = 0
+	let release
+	const store = data.create({ rpc: async () => ({}) }).createStoryTranscriptStore({
+		load: (id) => {
+			loads += 1
+			if (id === 's2') return Promise.resolve({ transcript: transcriptFor('s2', 1), view: {}, revision: 1, storySignature: 'sig-s2' })
+			if (loads === 1) return Promise.resolve({ transcript: transcriptFor('旧正文', 1), view: {}, revision: 1, storySignature: 'sig-old' })
+			return new Promise(resolve => { release = resolve })
+		},
+	})
+	await store.read('s1', {})
+	await store.read('s2', {})
+	const prefetched = data.prefetch('s1')
+	const seen = []
+	const unsubscribe = store.subscribe(snapshot => seen.push(snapshot))
+	const mounted = store.read('s1', {})
+	assert.equal(store.getSnapshot().status, 'loading')
+	assert.equal(store.getSnapshot().transcript, null, '等待在途预取确认时不把旧缓存当成当前正文')
+	assert.equal(seen.some(snapshot => snapshot.transcript?.messages?.some(entry => entry.message.text === '旧正文')), false)
+	await new Promise(resolve => setImmediate(resolve))
+	release({ transcript: transcriptFor('新正文', 2), view: { storageRevision: 2 }, revision: 2, storySignature: 'sig-new' })
+	await Promise.all([prefetched, mounted])
+	assert.equal(store.getSnapshot().revision, 2)
+	assert.equal(store.getSnapshot().transcript.messages[0].message.text, '新正文')
+	unsubscribe()
+})
+
+test('等待在途预取确认失败时回退到已缓存快照', async () => {
+	const data = loadDataModule()
+	let first = true
+	let fail
+	const store = data.create({ rpc: async () => ({}) }).createStoryTranscriptStore({
+		load: (id) => {
+			if (id === 's2') return Promise.resolve({ transcript: transcriptFor('s2', 1), view: {}, revision: 1, storySignature: 'sig-s2' })
+			if (first) { first = false; return Promise.resolve({ transcript: transcriptFor('已缓存正文', 1), view: {}, revision: 1, storySignature: 'sig-old' }) }
+			return new Promise((resolve, reject) => { fail = reject })
+		},
+	})
+	await store.read('s1', {})
+	await store.read('s2', {})
+	const prefetched = data.prefetch('s1')
+	const mounted = store.read('s1', {})
+	assert.equal(store.getSnapshot().transcript, null)
+	await new Promise(resolve => setImmediate(resolve))
+	fail(new Error('network down'))
+	await Promise.all([prefetched, mounted])
+	assert.equal(store.getSnapshot().status, 'ready')
+	assert.equal(store.getSnapshot().transcript.messages[0].message.text, '已缓存正文')
+})
+
 test('补读带回上次的版本与窗口签名', async () => {
 	const args = []
 	const store = storeFixture(async (id, options) => {

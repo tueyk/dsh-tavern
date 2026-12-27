@@ -29,6 +29,31 @@
 - 只进入游玩时的正文请求；使用 SillyTavern 兼容请求模式时不生效。
 - 函数出错或 30 秒没有返回时，这一段被跳过，正文照常生成。
 
+## `historyWindow({ name, resolve })`
+
+按本轮正文请求限制携带的已提交历史楼层窗口。用 `capabilities.historyWindow === 1` 探测；注册后卸载或停用自动撤销，也返回可提前调用的撤销函数。`name` 规则同 `turnSection`，同一插件内不能重名。
+
+`resolve` 可以是同步或异步函数，每次解析收到 `{ gameId, turn, input, signal }`：`turn` 同 `turnSection`，`input` 是玩家本轮输入原文，`signal` 可转交给自己的异步读取。返回非负安全整数 `R`，表示本次请求最多携带最近 R 轮原始历史正文；`R=0` 表示不带往轮原始正文。返回 `null`、`undefined` 或 `Infinity` 表示本插件本次不作限制。负数、非整数、其它类型的值、函数抛错或 1 秒内没有返回，都按“不限制”处理并记限频诊断，不阻塞正文生成。
+
+- **何时生效**：每个正文回合首次组装请求时解析一次，同一回合后续的工具调用步骤沿用同一结果；下一次正文回合或重新生成时再解析。多个插件（含同一插件注册多条）同时返回有限值时取最小 R；返回“不限制”的条目跳过。插件在本局被停用时不计入。
+- **哪些请求**：仅游玩时的正文请求（`story` / `script`），包括原生 DSH 请求投影与纯净写作，使用 `DSH` 请求模式。由 `bodyGenerator` 接管的整条生成链、SillyTavern 兼容请求模式、联系人的独立通话、候选、后台结算和后台任务不在保证范围。
+- **怎么计一轮**：只看当前可见分支的已提交正文，先按宿主规则排除隐藏楼层、占位行、失败尾、重生成目标及其配对输入。每个可见助手正文结束一轮；它前面尚未归属的可见玩家输入属于这一轮，开场白单独算一轮。当前本轮输入不计入 R，始终保留。窗口生效时不保留没有配对助手正文的未完成玩家输入。丢弃楼层时，该楼当时的轮级世界书注入、工具结果等附带消息一并跳过。
+- **只裁剪发往模型的请求**：不删改 `chat.messages`、DSH 会话、存档、`getHistory`、回退与分叉数据、面板显示和导出导入；不影响变量、结算、后台任务或其他插件的 `turnSection`、`promptSection`、`worldbookSource` 注入。人物卡、系统提示、固定世界书、本轮输入、本轮上下文、Guide 与正常注入段落不裁。
+- **与上下文压缩组合**：有效窗口只限制未压缩原文。前台压缩模式不是 `off` 且存档带摘要卷时，保留摘要卷并携带摘要截断点之后最近 R 轮未压缩原文；`R=0` 时只留摘要卷与本轮输入。前台压缩模式为 `off` 时，有效窗口使本次请求不携带旧摘要卷，只留最近 R 轮原文（`R=0` 则没有往轮历史）；存档里的摘要卷不会删除。没有有效窗口（未注册、返回不限制或全部降级）时保持宿主原行为。
+- **诊断**：生效的有限窗口记录最终 R 与来源；非法返回、抛错和超时记入插件诊断并去重，不影响游戏。
+
+```js
+if (ctx.tavern.capabilities.historyWindow === 1) {
+  ctx.tavern.historyWindow({
+    name: 'recent',
+    resolve: async ({ gameId, turn, input, signal }) => {
+      const saved = await readMyWindowSetting(gameId, { signal })
+      return saved === 'all' ? null : saved // 例如 0、6；null / undefined / Infinity 为不限制
+    },
+  })
+}
+```
+
 ## `guideSource({ name, text })`
 
 提供插件在本局生效的 Guide。检查 `ctx.tavern.capabilities.guideSource === 1` 后注册。

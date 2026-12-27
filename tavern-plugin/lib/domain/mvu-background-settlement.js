@@ -360,7 +360,7 @@ function shenghaoEventCommits(before, after, operation, target) {
  * and values outside the card's declared limits. */
 // `operations` are the background's, `ruleOperations` the rule tools' (written ahead of them, one segment). The gate's
 // segments say which of the background's operations failed; a failure outside them (the card's own scripts) fails the batch.
-function auditMvuSettlement(before, after, operations, gate, target, ruleOperations, unchanged, { forceBypass = false } = {}) {
+function auditMvuSettlement(before, after, operations, gate, target, ruleOperations, unchanged, { forceBypass = false, appliedChanges = [] } = {}) {
   const allChanges = diffValues(before, after)
   const claimed = new Set()
   const checked = forceBypass
@@ -379,7 +379,11 @@ function auditMvuSettlement(before, after, operations, gate, target, ruleOperati
     }
     // A numeric batch can intentionally end where it started, including after a maxStep clamp.
     const keepsValue = ['replace', 'delta', 'add', 'insert'].includes(operation.op) && unchanged.has(variablesPointer(operation.path))
-    if (matches.length === 0 && eventCommits.length === 0 && !keepsValue && operationNeedsMutation(operation, before)) {
+    // A controller may consume a co-managed input and reset it in the same settlement. The
+    // operation is effective when it changed the applied state, even if the final state matches
+    // the baseline again.
+    const appliedEffect = appliedChanges.some(change => pointers.some(pointer => pathsOverlap(change.path, pointer)))
+    if (matches.length === 0 && eventCommits.length === 0 && !keepsValue && !appliedEffect && operationNeedsMutation(operation, before)) {
       const segment = checked.segments.find(item => item.operations.includes(operation))
       const failure = { operation: operation.op, path: operation.path, rule: 'no-effect',
         message: '提交后该路径没有变化：路径不存在，或卡的脚本拒收了它。路径写错就照 existingKeys 改正后重交；路径和值都对却被拒收，说明卡不接受这次改动，原样重交不会有用，不交它即可',
@@ -1298,6 +1302,7 @@ export function createMvuSettlementModule(options = {}) {
     let baselineVariables = toolBaseline
     let preparedClamped = []
     let preparedUnchanged = new Set()
+    let preparedEffectiveChanges = []
     let sourceMap = null
     const narrativeSignals = []
     const modulatedReport = []
@@ -1483,6 +1488,7 @@ export function createMvuSettlementModule(options = {}) {
         preparedAutoDefaults = prepared.operations.slice(currentLlmOps.length + additiveOps.length)
         preparedClamped = prepared.clamped
         for (const path of prepared.unchanged) preparedUnchanged.add(path)
+        preparedEffectiveChanges = diffValues(baseAfterTools, applyOperationsToVariables(baseAfterTools, preparedLlm))
 
         workingVariables = applyOperationsToVariables(baseAfterTools, prepared.operations)
 
@@ -1646,12 +1652,12 @@ export function createMvuSettlementModule(options = {}) {
       // Card constraints must see the same setup/Helper facts as the model, including durable retries.
       storyText: [...frame.taskRules.helperContext, frame.foregroundOutput.storyText].filter(Boolean).join('\n\n'),
       command: formatMvuUpdateCommand({ operations: wireOperations }),
-      validate: ({ before, after }) => auditMvuSettlement(before, after, background, gate, input, allRuleOps, preparedUnchanged, { forceBypass })
+      validate: ({ before, after }) => auditMvuSettlement(before, after, background, gate, input, allRuleOps, preparedUnchanged, { forceBypass, appliedChanges: preparedEffectiveChanges })
     })
     if (applied.deferred === true || applied.stale === true) return { applied, damper, forceBypass, protectedDerivePaths }
     const projected = applied.context?.messages?.[input.messageId]
     const after = clone(applied.variables || projected?.variables || {})
-    const audit = applied.validation || auditMvuSettlement(input.currentVariables, after, background, gate, input, allRuleOps, preparedUnchanged, { forceBypass })
+    const audit = applied.validation || auditMvuSettlement(input.currentVariables, after, background, gate, input, allRuleOps, preparedUnchanged, { forceBypass, appliedChanges: preparedEffectiveChanges })
     const rolledBack = applied.rejected === true
     const changes = rolledBack ? [] : (sourceMap ? annotateChangesWithSource(audit.changes, sourceMap) : audit.changes)
     const sideEffects = rolledBack ? [] : audit.sideEffects
@@ -1661,7 +1667,7 @@ export function createMvuSettlementModule(options = {}) {
     if (audit.warnings?.length) {
       try { await options.diagnostics?.record(input.sessionId, { diagnosticId, operationId: input.operationId, chatId: input.chatId, branchId: input.branchId, messageId: input.messageId, swipeId: input.swipeId, stage: 'script-writes-out-of-limits', warnings: audit.warnings }) } catch { /* Diagnostics must not change settlement behaviour. */ }
     }
-    return { applied, after, audit, rolledBack, changes, sideEffects, status, effect: applied.effect, damper, background, ignored, clamped: preparedClamped, narrativeSignals, modulated: modulatedReport, forceBypass, protectedDerivePaths, derivedGraphEval }
+    return { applied, after, audit, rolledBack, changes, sideEffects, status, effect: applied.effect, damper, background, ignored, clamped: preparedClamped, narrativeSignals, modulated: modulatedReport, forceBypass, protectedDerivePaths, derivedGraphEval, failureStage: applied.failureStage }
   }
 
   function pendingReceipt(applied, diagnosticId, damper = null, forceBypass = false) {
@@ -1861,6 +1867,23 @@ export function createMvuSettlementModule(options = {}) {
           ...(applied.narrativeSignals?.length ? { narrativeSignals: applied.narrativeSignals } : {}),
           ...(applied.modulated?.length ? { modulated: applied.modulated } : {}),
           ...(applied.damper ? { damper: applied.damper } : {}) }
+      }
+      if (final && rolledBack && applied.failureStage === 'runtime' && applied.applied.retryable === true
+        && audit.failures.length > 0 && saved.operations.length > 0) {
+        const reason = str(audit.failures[0]?.message || applied.applied.error || '变量运行时暂时不可用')
+        const summary = '保留的变量操作暂未保存：' + reason + '。操作已留存，可重试变量结算。'
+        result = {
+          variables: clone(input.currentVariables), submission: saved,
+          receipt: { version: 1, status: 'pending', deferredReason: 'runtime-retry', summary, diagnosticId,
+            changes: [], sideEffects: [], failures: [],
+            ...(applied.forceBypass ? { forceBypass: true } : {}),
+            ...(applied.damper ? { damper: applied.damper } : {}) }
+        }
+        feedback = { ok: false, retryable: false, deferred: true, deferredReason: 'runtime-retry', error: summary,
+          kept: [...new Set(kept.map(operation => operation.path))] }
+        await record('deferred', { reason: 'runtime-retry', failed: audit.failures })
+        await record('result', { status: 'pending', rolledBack: true, retryable: false, deferred: true, error: reason, failures: audit.failures, runtimeDiagnostics: applied.applied.diagnostics || [] })
+        return feedback
       }
       if (input.onPrepared && audit.failures.length === 0) await input.onPrepared(clone(result))
       const retrySegments = !final && rolledBack && applied.applied.retryable === true ? segmentedRejection(audit) : null

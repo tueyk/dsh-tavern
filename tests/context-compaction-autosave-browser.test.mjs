@@ -5,8 +5,8 @@ import { applyTavernSettingsPatch, presentTavernSettings } from '../tavern-plugi
 
 // 设置 › DSH Tavern › 高级 › 上下文压缩 saves like the rest of the page: a menu on pick, a number on Enter / blur,
 // never while typing, never an invalid or unchanged value (each save restarts the compaction count).
-async function openCompaction(t, { fail } = {}) {
-  let stored = { defaultPlaySettings: { playerName: '你', backgroundTasks: {} } }
+async function openCompaction(t, { fail, initial } = {}) {
+  let stored = initial ? structuredClone(initial) : { defaultPlaySettings: { playerName: '你', backgroundTasks: {} } }
   const saves = []
   const opened = await openTavernSettings(t, {
     contextOptions: { locale: 'zh-CN' },
@@ -86,6 +86,55 @@ test('同值不重复保存，不会重复重新计数', async t => {
   await page.waitForTimeout(200)
   assert.equal(saves.length, 1)
   assert.equal(stored().contextCompaction.foreground.revision, revision, 'the count baseline is not restarted')
+})
+
+test('关闭前台压缩时隐藏无效的保留最近原文设置，切回可用模式后恢复原值', async t => {
+  const { page, foreground, saves, stored } = await openCompaction(t)
+  const retain = foreground.getByRole('textbox', { name: '压缩后保留最近几轮原文', exact: true })
+  await retain.waitFor()
+  assert.equal(await retain.inputValue(), '10')
+
+  await foreground.getByRole('button', { name: /^前台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '关闭（不压缩）', exact: true }).click()
+  await until(() => saves.length === 1)
+  await retain.waitFor({ state: 'detached' })
+  assert.equal(await foreground.getByText('保留最近原文', { exact: true }).count(), 0)
+  assert.equal(stored().contextCompaction.foreground.mode, 'off')
+  assert.equal(stored().contextCompaction.foreground.retainRounds, 10)
+
+  await foreground.getByRole('button', { name: /^前台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '每 N 轮自动压缩', exact: true }).click()
+  await until(() => saves.length === 2)
+  await retain.waitFor()
+  assert.equal(await retain.inputValue(), '10')
+  assert.equal(saves[1].foreground.retainRounds, 10)
+})
+
+test('前后台已关闭的压缩模式初次打开即隐藏各自明细，切回可用模式才显示', async t => {
+  const { page, foreground, background, saves } = await openCompaction(t, { initial: {
+    defaultPlaySettings: { playerName: '你', backgroundTasks: {} },
+    contextCompaction: {
+      foreground: { mode: 'off', rounds: 20, percent: 80, retainRounds: 6 },
+      background: { mode: 'off', rounds: 20, percent: 80 },
+    },
+  } })
+  assert.equal(await foreground.getByRole('textbox', { name: '压缩后保留最近几轮原文', exact: true }).count(), 0)
+  assert.equal(await foreground.getByText('保留最近原文', { exact: true }).count(), 0)
+  assert.equal(await background.getByRole('textbox', { name: '剧情轮数', exact: true }).count(), 0)
+  assert.equal(await background.getByRole('textbox', { name: '上下文占用', exact: true }).count(), 0)
+
+  await background.getByRole('button', { name: /^后台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '上下文达到 X% 自动压缩', exact: true }).click()
+  await until(() => saves.length === 1)
+  const percent = background.getByRole('textbox', { name: '上下文占用', exact: true })
+  await percent.waitFor()
+  assert.equal(await percent.inputValue(), '80')
+
+  await background.getByRole('button', { name: /^后台压缩模式：/ }).click()
+  await page.getByRole('menuitemradio', { name: '关闭（不压缩）', exact: true }).click()
+  await until(() => saves.length === 2)
+  await percent.waitFor({ state: 'detached' })
+  assert.equal(await background.getByRole('textbox', { name: '剧情轮数', exact: true }).count(), 0)
 })
 
 test('非法值不保存并就地提示，Esc 回到上次保存的值；保存失败时提示并保持原值', async t => {

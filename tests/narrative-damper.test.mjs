@@ -1824,3 +1824,18 @@ test('开关按对局记忆：全局关闭时某一局单独打开照常裁定�
   assert.equal((await damper.turnPrepStatus('session-on', 'chat-on')).enabled, true)
   assert.equal((await damper.turnPrepStatus('session-off', 'chat-off')).enabled, false)
 })
+
+test('叙事阻尼器裁判材料只看启用的 Guide', () => {
+  const material = buildJudgeMaterial({
+    chat: { guides: [
+      { id: 'on', text: '启用规则', enabled: true },
+      { id: 'off', text: '停用规则', enabled: false }
+    ] },
+    card: { name: '角色', description: '设定' },
+    userText: '观察四周',
+    stateSnapshot: { kind: 'mvu', data: { 好感: 20 } },
+    config: {}
+  })
+  assert.match(material, /启用规则/)
+  assert.doesNotMatch(material, /停用规则/)
+})

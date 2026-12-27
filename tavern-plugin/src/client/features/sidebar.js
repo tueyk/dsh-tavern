@@ -2769,7 +2769,10 @@
 						? (updateStatus.error || (globalThis.__dshTavernT?.("sidebar.45a48519") ?? "更新失败，请稍后重试。"))
 						: (globalThis.__dshTavernT?.("sidebar.b6664fa5") ?? "尚未检查更新");
 			const currentVersionLabel = updateStatus.currentVersion && updateStatus.currentVersion !== "unknown" ? "v" + updateStatus.currentVersion : (globalThis.__dshTavernT?.("common.63f7b91a") ?? "版本未知");
-			const currentCommitLabel = (updateStatus.currentCommit || "").slice(0, 7) || (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
+			const currentCodeCommit = updateStatus.runningCommit || updateStatus.currentCommit || "";
+			const currentCommitLabel = currentCodeCommit
+				? currentCodeCommit.slice(0, 7) + (updateStatus.runningCommit && updateStatus.runningDirty ? "+" : "")
+				: (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
 			const updateHostLabel = { desktop: (globalThis.__dshTavernT?.("sidebar.5565e4ed") ?? "Desktop 版"), next: (globalThis.__dshTavernT?.("sidebar.42082f75") ?? "Next 版"), android: (globalThis.__dshTavernT?.("sidebar.aaf53c01") ?? "Android 版") }[updateStatus.host] || (globalThis.__dshTavernT?.("sidebar.f0caff2b") ?? "命令行版");
 			// 状态还没回来就整块不画，会让版本行和「检查更新」在每次页面重载、切对话后先
 			// 消失再出现；读到慢（后端忙、请求超时前重试）时会缺好几秒。行留在原地，只把
@@ -2857,7 +2860,8 @@
 					h(packUi.Button, { disabled: offlineUpdateBusy, onClick: function () { setOfflineUpdateReview(null); } }, (globalThis.__dshTavernT?.("common.4d0b4688") ?? "取消"))
 				)
 			},
-				h("p", null, "当前版本：v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
+				h("p", null, (updateStatus.runningCommit ? "已安装基线：" : "当前版本：") + "v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
+				updateStatus.runningCommit ? h("p", null, "当前运行：" + currentVersionLabel + " · " + updateStatus.runningCommit.slice(0, 7) + (updateStatus.runningDirty ? "+" : "")) : null,
 				h("p", null, "离线安装包版本：v" + (offlineUpdateReview.inspection?.version || "未知") + " · " + ((offlineUpdateReview.inspection?.revision || "").slice(0, 7) || "未知")
 					+ "（" + (offlineUpdateReview.inspection?.relation === "downgrade" ? "降级" : offlineUpdateReview.inspection?.relation === "reinstall" ? "同版本修复重装" : "升级") + "）"),
 				offlineUpdateReview.inspection?.relation === "downgrade" ? h("p", { className: "dsh-tavern-update-status error", role: "alert" }, "注意：该离线安装包版本低于当前已安装版本，确认降级吗？") : null,

@@ -9,6 +9,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { createUpdateState } from '../../bin/update-state.mjs'
+import { DEV_RUNTIME_MARKER_FILE, normalizeDevRuntimeMarker } from '../../bin/dev-runtime-marker.mjs'
 import { recoverAbandonedInstallation } from '../../bin/installation-process.mjs'
 import { readInstallationReceipt } from '../../bin/installation-receipt.mjs'
 import { findStandaloneDesktopService } from '../../bin/desktop-update-preflight.mjs'
@@ -40,6 +41,16 @@ const JSDELIVR_HOSTS = ['cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdeli
 const RUNTIME_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh'])
 const RUNTIME_DIRECTORIES = ['android/', 'bin/', 'config/', 'presets/', 'tavern-plugin/', 'patches/']
 const RUNTIME_COMPARE_BATCH_SIZE = 8
+
+function comparisonCommitOf(identity) {
+  return String(identity?.runningCommit || identity?.currentCommit || '').toLowerCase()
+}
+
+function runningIdentityFields(identity) {
+  return identity?.runningCommit
+    ? { runningCommit: identity.runningCommit, runningDirty: identity.runningDirty === true }
+    : {}
+}
 
 function normalizeReleaseChannel(value) {
   const channel = String(value ?? '').trim().toLowerCase()
@@ -127,6 +138,24 @@ async function readRuntimeMetadata(sourceRoot) {
   }
 }
 
+async function readReleaseCommit(sourceRoot) {
+  try {
+    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
+    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
+    return /^[0-9a-f]{40}$/i.test(commit) ? commit.toLowerCase() : ''
+  } catch {
+    return ''
+  }
+}
+
+async function readDevRuntimeMarker(sourceRoot) {
+  try {
+    return normalizeDevRuntimeMarker(JSON.parse(await readFile(path.join(sourceRoot, DEV_RUNTIME_MARKER_FILE), 'utf8')))
+  } catch {
+    return null
+  }
+}
+
 async function readVerifiedRuntimeMetadata(sourceRoot) {
   const compared = await readRuntimeMetadata(sourceRoot)
   return compared?.matches ? compared : null
@@ -161,13 +190,8 @@ async function readRecordedCommit(sourceRoot, dshHome, comparedRuntime) {
     ? await readVerifiedRuntimeMetadata(sourceRoot)
     : comparedRuntime?.matches ? comparedRuntime : null
   if (runtimeMetadata) return runtimeMetadata.revision
-  try {
-    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
-    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
-    if (/^[0-9a-f]{40}$/i.test(commit)) return commit
-  } catch (error) {
-    if (error?.code !== 'ENOENT') throw error
-  }
+  const releaseCommit = await readReleaseCommit(sourceRoot)
+  if (releaseCommit) return releaseCommit
   try {
     let gitRoot = path.join(sourceRoot, '.git')
     if ((await stat(gitRoot)).isFile()) {
@@ -392,9 +416,13 @@ export function createApplicationUpdater(options) {
     }
     const runtimeMetadata = await readRuntimeMetadata(sourceRoot)
     const verified = runtimeMetadata?.matches ? runtimeMetadata : null
+    const currentCommit = verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata)
+    const devRuntime = verified ? null : await readDevRuntimeMarker(sourceRoot)
+    const running = devRuntime && devRuntime.basedOnRelease === await readReleaseCommit(sourceRoot) ? devRuntime : null
     return {
       currentVersion: String(local?.version || '') || 'unknown',
-      currentCommit: verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata),
+      currentCommit,
+      ...(running ? { runningCommit: running.commit, runningDirty: running.dirty } : {}),
       ...(verified?.releaseSequence ? { currentReleaseSequence: verified.releaseSequence } : {}),
       // The manifest is published by a later commit, so a build installed before
       // its own publish carries the previous manifest. That sequence is still a
@@ -417,13 +445,14 @@ export function createApplicationUpdater(options) {
   }
 
   async function relationTo(identity, { revision: latest, releaseSequence: sequence }, channel = resolveReleaseChannel()) {
-    const { currentCommit, currentReleaseSequence, releaseSequenceFloor } = identity
+    const { runningCommit, currentReleaseSequence, releaseSequenceFloor } = identity
+    const currentCommit = comparisonCommitOf(identity)
     if (currentCommit.toLowerCase() === latest.toLowerCase()) return false
-    if (sequence && currentReleaseSequence) return sequence > currentReleaseSequence
+    if (!runningCommit && sequence && currentReleaseSequence) return sequence > currentReleaseSequence
     try {
       return await isNewerCommit(currentCommit, latest, channel)
     } catch (error) {
-      if (sequence && releaseSequenceFloor) {
+      if (!runningCommit && sequence && releaseSequenceFloor) {
         record('commit.compare.sequence', { releaseSequenceFloor, latestSequence: sequence })
         // A floor only proves "newer"; an equal or lower sequence may be this very build.
         if (sequence > releaseSequenceFloor) return true
@@ -633,7 +662,7 @@ export function createApplicationUpdater(options) {
         const reconciled = await reconcile(Number(current.repairSince || current.failedAt || current.startedAt || 0))
         if (reconciled) return reconciled
       }
-      if (['update-available', 'repair-required', 'up-to-date'].includes(current.phase) && (current.checkPolicy !== UPDATE_CHECK_POLICY || current.checkedForCommit !== identity.currentCommit)) {
+      if (['update-available', 'repair-required', 'up-to-date'].includes(current.phase) && (current.checkPolicy !== UPDATE_CHECK_POLICY || current.checkedForCommit !== comparisonCommitOf(identity))) {
         const invalidated = { phase: current.repairRequired ? 'repair-required' : 'idle', host: await host(), ...identity,
           ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}) }
         await writeStatus(invalidated, { expectedAttemptId: current.attemptId })
@@ -752,6 +781,7 @@ export function createApplicationUpdater(options) {
     } catch (error) {
       const failed = {
         phase: 'check-failed', host: installHost, checkedAt: now(),
+        ...runningIdentityFields(identity),
         ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}),
         currentVersion: current.currentVersion, currentCommit: current.currentCommit,
         error: `无法检查更新：${sanitizeUpdateError(error?.message || error)}`,
@@ -761,8 +791,9 @@ export function createApplicationUpdater(options) {
     }
     const checked = {
       checkPolicy: UPDATE_CHECK_POLICY,
-      checkedForCommit: identity.currentCommit,
+      checkedForCommit: comparisonCommitOf(identity),
       phase: version.updateAvailable ? 'update-available' : current.repairRequired ? 'repair-required' : 'up-to-date',
+      ...runningIdentityFields(identity),
       ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}),
       host: installHost, checkedAt: now(),
       currentVersion: version.currentVersion, latestVersion: version.latestVersion,
@@ -807,7 +838,7 @@ export function createApplicationUpdater(options) {
     const reuseCheck = ['update-available', 'repair-required'].includes(current.phase)
       && current.host === installHost
       && current.checkPolicy === UPDATE_CHECK_POLICY
-      && current.checkedForCommit === identity.currentCommit
+      && current.checkedForCommit === comparisonCommitOf(identity)
       && (current.releaseChannel || DEFAULT_RELEASE_CHANNEL) === releaseChannel
       && /^[0-9a-f]{40}$/i.test(String(current.latestCommit || ''))
     const updateSource = resolveUpdateSource(startOptions?.source)
@@ -844,10 +875,12 @@ export function createApplicationUpdater(options) {
     // the running build. Keep the old second identity check only on that path.
     const refreshed = await statusWithIdentity(reuseCheck ? identity : await localIdentity(true))
     if (BUSY_PHASES.has(refreshed.phase)) throw new Error('更新正在进行，请勿重复启动')
-    if (refreshed.attemptId !== current.attemptId || refreshed.currentCommit !== identity.currentCommit) return refreshed
+    if (refreshed.attemptId !== current.attemptId || refreshed.currentCommit !== identity.currentCommit
+      || refreshed.runningCommit !== identity.runningCommit || refreshed.runningDirty !== identity.runningDirty) return refreshed
     if (!version.updateAvailable && !current.repairRequired) {
       const upToDate = {
         phase: 'up-to-date', host: installHost, checkedAt: now(),
+        ...runningIdentityFields(identity),
         currentVersion: version.currentVersion, latestVersion: version.latestVersion,
         currentCommit: version.currentCommit, latestCommit: version.latestCommit,
         checkSource: version.checkSource, checkWarning: version.checkWarning, updateSource, releaseChannel,
@@ -863,6 +896,7 @@ export function createApplicationUpdater(options) {
     const reservationGeneration = lease.owner.generation
     const running = {
       phase: 'running', attemptId, host: installHost, startedAt: now(), cancellable: false, updateSource, releaseChannel,
+      ...runningIdentityFields(identity),
       ...(version.currentVersion === 'unknown' ? {} : {
         currentVersion: version.currentVersion, latestVersion: version.latestVersion,
         currentCommit: version.currentCommit, latestCommit: version.latestCommit,
@@ -1041,6 +1075,7 @@ export function createApplicationUpdater(options) {
       fileCount: info.fileCount,
       currentVersion: identity.currentVersion,
       currentCommit: identity.currentCommit,
+      ...runningIdentityFields(identity),
       relation,
       compatible,
       compatibilityReason,

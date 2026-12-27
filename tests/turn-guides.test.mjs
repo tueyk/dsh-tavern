@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply, name } from '../tavern-plugin/packages/dsh-tavern-story-director/lib/index.js'
 import { createContextPlanner } from '../tavern-plugin/lib/domain/context-planner.js'
-import { buildGuideRequest, resolveTurnGuides } from '../tavern-plugin/lib/domain/turn-guides.js'
+import { buildGuideRequest, formatGuideSection, manualGuideEntries, resolveTurnGuides } from '../tavern-plugin/lib/domain/turn-guides.js'
 
 const GUIDE_PREFIX = '【侧边导演方向参考（仅作本轮大致走向参考；具体场景衔接、节奏、台词、角色反应与细节请结合当前剧情和人物性格自由发挥，不必机械照搬）】\n'
 
@@ -97,4 +97,24 @@ test('统一 Guide 注入模块：同一轮正文、结算、演出导演对齐�
   assert.deepEqual(settlementTurn2AfterClear.texts, ['保持克制叙事', GUIDE_PREFIX + '第一轮：雨夜敲门'])
   assert.match(stageTurn2AfterClear.dynamicText, /第一轮：雨夜敲门/)
   assert.doesNotMatch(candForTurn3AfterClear.guideText, /侧边导演方向参考/)
+})
+
+test('停用的 Guide 保留在列表，但不进入正文、候选与后台结算的提示词', async () => {
+  const chat = {
+    guides: [
+      { id: 'active', text: '启用规则', enabled: true },
+      { id: 'disabled', text: '整条停用规则', enabled: false },
+      { id: 'group-off', text: '单选组未选中规则', enabled: false, group: '人称' },
+      { id: 'group-on', text: '单选组选中规则', enabled: true, group: '人称' }
+    ]
+  }
+  assert.deepEqual(manualGuideEntries(chat).map(item => item.text), ['启用规则', '单选组选中规则'])
+  for (const stage of ['body', 'candidate', 'settlement', 'stage-director', 'read-material']) {
+    const resolved = await resolveTurnGuides({ stage, chat })
+    assert.deepEqual(resolved.texts, ['启用规则', '单选组选中规则'], stage + ' 不得带入停用条目')
+    const formatted = formatGuideSection(resolved.items)
+    assert.match(formatted.text, /启用规则/)
+    assert.match(formatted.text, /单选组选中规则/)
+    assert.doesNotMatch(formatted.text, /整条停用规则|单选组未选中规则/)
+  }
 })

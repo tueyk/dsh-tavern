@@ -11,6 +11,7 @@ import { resolveServiceWebUrl } from './service-lifecycle.mjs'
 import { inspectRecordedProcess } from './service-process-identity.mjs'
 import { startupTimeoutMs } from './service-startup.mjs'
 import { readPidRecord, removePidRecord, stopOwnedService } from './service-stop.mjs'
+import { writeDevRuntimeMarker } from './dev-runtime-marker.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
 const RUNTIME_PATHS = ['bin', 'config', 'presets', 'patches', 'plugins', 'tavern-plugin', 'android/native/sync-engine', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh']
@@ -226,6 +227,13 @@ function copyAtomically(source, target) {
   }
 }
 
+function recordDevRuntimeMarker(app, source) {
+  const commit = git(source, ['rev-parse', 'HEAD']).toString('utf8').trim().toLowerCase()
+  if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error('无法读取源码提交号')
+  const dirty = git(source, ['status', '--porcelain', '--untracked-files=all', '--', ...RUNTIME_PATHS]).toString('utf8').trim() !== ''
+  writeDevRuntimeMarker(app, { commit, dirty })
+}
+
 async function main() {
   const { values } = parseArgs({ options: { home: { type: 'string' }, source: { type: 'string' }, since: { type: 'string' }, help: { type: 'boolean', short: 'h' } } })
   if (values.help) {
@@ -318,6 +326,11 @@ async function main() {
       }
       throw error
     }
+  }
+  try {
+    recordDevRuntimeMarker(app, source)
+  } catch (error) {
+    console.warn('未能写入本地运行提交标记：' + redact(error?.message || error))
   }
   await startDetached()
 }
