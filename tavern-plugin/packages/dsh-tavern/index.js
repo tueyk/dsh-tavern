@@ -10,10 +10,10 @@ import { pathToFileURL } from 'node:url'
 import { inspectInstallation, validateInstallationRequest } from './lib/installation.mjs'
 import { readAchievementLibrary } from './lib/achievements.mjs'
 import { captureOwnedProcesses } from './lib/processes.mjs'
-import { requestDesktopQuit } from './lib/quit.mjs'
-import { confirmNextUpdate, originalBackup, recordPendingQuitStatus, relaunchApp, scheduleSwitch } from './lib/helper.mjs'
+import { prepareWindowsQuit, requestDesktopQuit } from './lib/quit.mjs'
+import { beginNextSwitch, cancelSwitch, confirmNextUpdate, observeQuitAttempts, recordPendingQuitStatus, relaunchApp, releaseNextSwitch, scheduleSwitch, startNextSwitch } from './lib/helper.mjs'
 import { createTavernShortcut } from './lib/shortcut.mjs'
-import { canInstallTavern, detectAppExe, fail, isActiveTavern, isDesktopApp, isOfficialDesktopApp, isDesktopTavernWindow, launcherPaths, readLinkTarget, statusPayload, validateTarget } from './lib/state.mjs'
+import { assertStandaloneIdle, validateSwitchBackup, canInstallTavern, detectAppExe, fail, isActiveTavern, isDesktopApp, isOfficialDesktopApp, isDesktopTavernWindow, launcherPaths, readLinkTarget, statusPayload, validateDesktopLaunch, validateLauncherStorage, validateOriginalRestore, validateTarget } from './lib/state.mjs'
 import { consumeProfileContinuation, initializeDefaultProfile, setDefaultProfile, startupSwitchMode } from './lib/startup-profile.mjs'
 
 /** Shared RPC channel owned by this plugin; the browser half calls it by name. */
@@ -122,6 +122,7 @@ async function dispatchUpdaterAction({ updater, method, paths, payload, canUpdat
     if (next || !isOfficialDesktopApp()) fail('not-desktop', '请在官方 DeepSeek Harness 中重启应用。')
     const current = await updater.status()
     if (!current.awaitingDesktopExit) fail('update-not-ready', '新版尚未准备好，或当前更新已结束。')
+    validateDesktopLaunch(paths, process.execPath)
     const closesApp = await requestDesktopQuit({ pid: process.ppid, executable: process.execPath })
     return { ...current, canUpdate, closesApp }
   }
@@ -202,38 +203,57 @@ async function runSwitch(mode, paths, payload, updateInstallation) {
   }
   const management = ['relocate', 'uninstall'].includes(mode)
     ? validateInstallationRequest(paths, mode, request) : undefined
-  const target = mode === 'link' ? validateTarget(paths, request.target) : undefined
-  if (mode === 'unlink' && (!readLinkTarget(paths.activeDir) || !originalBackup(paths.profilesDir, paths.stateDir))) {
-    fail('no-backup', '找不到当前切换对应的原版 desktop 备份，未安排重启。')
-  }
   const relaunch = next || mode === 'install' ? process.execPath : detectAppExe()
+  const target = mode === 'link' ? validateTarget(paths, request.target, relaunch) : undefined
+  let backupDir
+  if (mode === 'unlink') {
+    if (!readLinkTarget(paths.activeDir)) fail('no-backup', '当前 desktop 不是链接，未安排重启。')
+    backupDir = validateSwitchBackup(paths)
+  }
+  if (target?.name === 'tavern') assertStandaloneIdle(paths.home)
   if (!relaunch) fail('no-app', '找不到 DeepSeek Harness，未安排重启。')
   if (!process.versions.electron || !process.send || process.ppid <= 1) {
     fail('not-desktop', '请在 DSH 桌面中执行此操作。')
   }
-  // Snapshot before quitting: detached children lose a trustworthy parent once it exits.
-  const ownership = await captureOwnedProcesses([process.pid, process.ppid])
-  const result = await scheduleSwitch({ ...management, mode, host: paths.host, appDir: updateInstallation?.logicalAppDir,
-    ...(typeof request.updateSource === 'string' && request.updateSource ? { updateSource: request.updateSource } : {}),
-    ...(typeof request.offlineArchive === 'string' && request.offlineArchive ? { offlineArchive: request.offlineArchive } : {}),
-    home: paths.home, profilesRoot: management?.profilesRoot ?? paths.profilesDir, liveDir: management?.liveDir ?? paths.activeDir,
-    activeName: paths.activeName, targetDir: target?.dir, stateDir: paths.stateDir,
-    stamp: new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid,
-    pids: [process.pid, process.ppid], ownership, relaunch })
+  if (mode === 'unlink') validateLauncherStorage(paths, 'desktop', relaunch)
+  if (mode === 'uninstall' && readLinkTarget(management.liveDir)) validateOriginalRestore(paths, relaunch)
+  if (next && mode === 'install') {
+    validateLauncherStorage(paths, 'tavern', relaunch)
+    validateDesktopLaunch(paths, relaunch)
+  }
+  const pids = [process.pid, process.ppid]
+  const prepared = process.platform === 'win32' && ['link', 'unlink'].includes(mode) ? prepareWindowsQuit(relaunch) : undefined
+  let result, ownership
+  try {
+    // Snapshot before quitting: detached children lose a trustworthy parent once it exits.
+    ownership = await captureOwnedProcesses(pids)
+    result = await scheduleSwitch({ ...management, mode, host: paths.host, appDir: updateInstallation?.logicalAppDir,
+      ...(typeof request.updateSource === 'string' && request.updateSource ? { updateSource: request.updateSource } : {}),
+      ...(typeof request.offlineArchive === 'string' && request.offlineArchive ? { offlineArchive: request.offlineArchive } : {}),
+      home: paths.home, profilesRoot: management?.profilesRoot ?? paths.profilesDir, liveDir: management?.liveDir ?? paths.activeDir,
+      activeName: paths.activeName, targetDir: target?.dir, backupDir, stateDir: paths.stateDir,
+      stamp: new Date().toISOString().replace(/[:.]/g, '-') + '-' + process.pid,
+      pids, ownership, relaunch })
+  } catch (error) {
+    prepared?.cancel()
+    throw error
+  }
   if (mode === 'install' && !next) return { ...result, mode, warnings: [], reopensApp: true }
-  const closesApp = !next && await requestDesktopQuit({ pid: process.ppid, executable: relaunch }, {
-    onError: error => {
-      try { appendFileSync(result.logPath, new Date().toISOString() + ' 自动退出失败，可从托盘退出：' + error.message + '\n') } catch {}
-    },
-  })
+  const onError = error => {
+    try { appendFileSync(result.logPath, new Date().toISOString() + ' 自动退出失败，可从托盘退出：' + error.message + '\n') } catch {}
+  }
+  const closesApp = !next && (prepared
+    ? await prepared.request(ownership.roots[1], onError)
+    : await requestDesktopQuit({ pid: pids[1], executable: relaunch }, { onError }))
   if (!next) recordPendingQuitStatus(paths.stateDir, result.stamp, closesApp)
   return { ...result, mode, target: target?.name, warnings: target?.warnings ?? [], closesApp, reopensApp: true }
 }
 
 /** From the standalone DSH 酒馆 window: bring up (or start) the Desktop app, which runs the original DSH. */
-async function openOriginal() {
-  const exe = detectAppExe()
+async function openOriginal(paths) {
+  const exe = paths.host === 'next' ? process.execPath : detectAppExe()
   if (!exe) fail('no-app', '找不到 DeepSeek Harness，请手动打开它。')
+  validateDesktopLaunch(paths, exe)
   await once(relaunchApp(exe), 'spawn')
   return { opened: true }
 }
@@ -250,7 +270,7 @@ async function handleCall(ctx, endpoint, payload) {
     if (endpoint === 'status') {
       const value = paths.host === 'cli'
         ? { host: 'cli', updateSupported: Boolean(ctx.get?.('tavernApplicationUpdater')) }
-        : statusPayload(paths)
+        : statusPayload(paths, payload?.pendingSwitch)
       return { ok: true, value: { ...value, launcherVersion, nodeVersion: process.versions.node } }
     }
     if (endpoint === 'achievements') {
@@ -264,16 +284,42 @@ async function handleCall(ctx, endpoint, payload) {
       if (!updater) fail('update-unavailable', '酒馆更新服务尚未加载。')
       return { ok: true, value: await dispatchUpdaterAction({ updater, method, paths, payload, canUpdate: true }) }
     }
+    if (endpoint === 'check-next-switch') {
+      if (paths.host !== 'next' || !['desktop', 'tavern'].includes(payload?.target)) fail('bad-target', '请选择有效的 NEXT 配置。')
+      return {
+        ok: true,
+        value: beginNextSwitch(paths, {
+          validate: () => {
+            const target = validateTarget(paths, payload.target, process.execPath)
+            if (target.name === 'tavern') assertStandaloneIdle(paths.home)
+            return target
+          },
+        }),
+      }
+    }
+    if (endpoint === 'start-next-switch' || endpoint === 'release-next-switch') {
+      if (paths.host !== 'next') fail('bad-target', '仅 NEXT 宿主支持原生配置切换。')
+      const action = endpoint === 'start-next-switch' ? startNextSwitch : releaseNextSwitch
+      return { ok: true, value: action(paths, payload?.token) }
+    }
+    if (endpoint === 'cancel-switch') return { ok: true, value: cancelSwitch(paths, payload?.stamp) }
     if (endpoint === 'set-default') {
       if (paths.host === 'next' || !isOfficialDesktopApp() || basename(paths.activeDir) !== 'desktop') fail('not-desktop', '请在官方桌面中设置默认配置。')
       if (payload?.profile === 'tavern') validateTarget(paths, 'tavern')
+      else if (payload?.profile === 'desktop') validateLauncherStorage(paths, 'desktop')
       return { ok: true, value: setDefaultProfile(paths.home, payload?.profile) }
     }
-    if (endpoint === 'restart-update') return { ok: true, value: confirmNextUpdate(paths, payload?.stamp) }
+    if (endpoint === 'restart-update') {
+      if (paths.host === 'next') {
+        validateLauncherStorage(paths, 'tavern', process.execPath)
+        validateDesktopLaunch(paths, process.execPath)
+      }
+      return { ok: true, value: confirmNextUpdate(paths, payload?.stamp) }
+    }
     if (updateActions.has(endpoint)) return { ok: true, value: await runUpdate(updateActions.get(endpoint), paths, payload) }
     if (['link', 'unlink', 'install', 'relocate', 'uninstall'].includes(endpoint)) return { ok: true, value: await runSwitch(endpoint, paths, payload) }
     if (endpoint === 'shortcut' && paths.host !== 'next') return { ok: true, value: createTavernShortcut({ paths }) }
-    if (endpoint === 'openOriginal') return { ok: true, value: await openOriginal() }
+    if (endpoint === 'openOriginal') return { ok: true, value: await openOriginal(paths) }
     fail('not-found', `Unknown endpoint ${JSON.stringify(endpoint)}.`)
   } catch (error) {
     return {
@@ -311,7 +357,7 @@ function rejectRequest(ctx, req, peer) {
     if (typeof connection?.requestRejection === 'function') {
       return connection.requestRejection({ headers: req.headers })
     }
-    const auth = ctx?.get?.('connection.authentication')
+    const auth = ctx?.get?.('connection:authentication') ?? ctx?.get?.('connection.authentication')
     if (auth && typeof auth.authenticate === 'function') {
       if (typeof connection?.isTrustedRequest === 'function' && !connection.isTrustedRequest({ headers: req.headers })) return 403
       const admission = auth.authenticate({ headers: req.headers })
@@ -372,7 +418,11 @@ export function apply(ctx) {
   // immediately bounce back to the default. Never repeat this on plugin reload.
   const startupKey = Symbol.for('dsh-tavern.startup-profile')
   const paths = launcherPaths(ctx)
-  if (isOfficialDesktopApp() && basename(paths.activeDir) === 'desktop' && !globalThis[startupKey]) {
+  const official = paths.host !== 'next' && isOfficialDesktopApp() && basename(paths.activeDir) === 'desktop'
+  if (official) {
+    ctx.effect(() => observeQuitAttempts(paths), 'profile-bridge: quit attempts')
+  }
+  if (official && !globalThis[startupKey]) {
     globalThis[startupKey] = true
     Promise.resolve().then(async () => {
       const link = readLinkTarget(paths.activeDir)

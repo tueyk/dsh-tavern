@@ -193,7 +193,8 @@ let openFollowRefused = false
 /**
  * Which gesture family owns the current stroke: 'drawer' = the sidebar
  * gestures (every pre-existing behavior, untouched); 'files' = the
- * right-edge files-panel gesture (no follow painting, host-panel commit).
+ * right-edge files-panel gesture (phone layout follows the finger via
+ * followPhoneDrawer; wider touch layouts commit the host panel on release).
  * Written by beginStroke only; a fresh beginStroke always routes it.
  */
 let strokeMode: 'drawer' | 'files' | 'pending' = 'drawer'
@@ -554,22 +555,35 @@ function modalOpen(): boolean {
   return foreignModalOpen()
 }
 
-/** True when a full-screen takeover (taskboard / ssh) owns the frame, or any
- *  host conversation.view overlay (trajectory tab, dsh-file-viewer, or a
- *  future third-party view — they all set the generic
- *  `data-conversation-composer-overlay` attribute on their root) is open.
- *  In both cases the drawer edge-swipe gestures yield so horizontal content
+/** True when a full-screen takeover (taskboard / ssh) owns the frame, or a
+ *  host conversation overlay/view owns horizontal scrolling:
+ *  - legacy (<=alpha.1): any host conversation.view overlay setting the
+ *    generic `data-conversation-composer-overlay` attribute on its root
+ *    (trajectory tab, dsh-file-viewer, or a future third-party view);
+ *  - alpha.2+: `data-conversation-composer-overlay` was removed and the new
+ *    trajectory table renders `[data-trajectory-scroll]`. After returning to
+ *    chat the host may keep the trajectory subtree mounted but hidden, so
+ *    only a visible `[data-trajectory-scroll]` yields the swipe gesture.
+ *  In all cases the drawer edge-swipe gestures yield so horizontal content
  *  scrolling (kanban columns, trajectory tables, CSV/code panes) wins the
- *  stroke; the FAB still opens the drawer. This reads the
- *  generic overlay attribute directly — deliberately decoupled from the
- *  file-viewer marker, which keys on `.dsfv-panel` only (design
- *  2026-09-06-conversation-overlay-takeover-design.md §4.2). */
+ *  stroke; the FAB still opens the drawer. */
 function takeoverActive(): boolean {
-  return (
+  if (
     document.documentElement.hasAttribute('data-dsh-taskboard-active') ||
     document.documentElement.hasAttribute('data-dsh-ssh-active') ||
     document.querySelector('[data-conversation-composer-overlay]') !== null
-  )
+  ) {
+    return true
+  }
+  for (const el of document.querySelectorAll('[data-trajectory-scroll]')) {
+    if (el.closest('[hidden], [aria-hidden="true"]')) continue
+    const style = getComputedStyle(el)
+    if (style.pointerEvents === 'none' || style.visibility !== 'visible') continue
+    if (el.checkVisibility?.({ checkOpacity: true }) === false) continue
+    const rect = el.getBoundingClientRect()
+    if (rect.width > 0 && rect.height > 0) return true
+  }
+  return false
 }
 
 /**
@@ -1430,6 +1444,11 @@ function endStroke(
     // which is dispatched asynchronously after the release (the send button,
     // a row button, … sit under the release point).
     filesToggleFn()
+    try {
+      (window as Window & { DshTavernNative?: { haptic?: (k: string) => void } }).DshTavernNative?.haptic?.('threshold')
+    } catch {
+      // 忽略桥接异常
+    }
     markStrokeConsumed(event.target)
     cooldownUntil = performance.now() + COOLDOWN_MS
   }

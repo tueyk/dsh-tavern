@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { resolveAgentCompaction } from '../agent-compaction.js'
 import { contextCompactionPolicy, createAutoCompaction, installCompactionPolicy } from '../domain/auto-compaction.js'
+import { boundedCompaction, summarizeNativeCompaction } from '../domain/bounded-compaction.js'
 import { compactBackgroundIfNeeded, measureBackgroundBudget } from '../domain/background-compaction.js'
 import { TIMELINE_MEMBERS, participantOf } from '../domain/background-members.js'
 import { chatHistoryFullyRetained, compactChatHistory, measureChatContextPressure } from '../domain/chat-compaction.js'
@@ -8,6 +9,7 @@ import { compactionFailureMessage } from '../domain/compaction-failure.js'
 import { warnCompactionPressureOnce } from '../domain/compaction-pressure-guard.js'
 import { wholeTurnCompactionRange } from '../domain/context-turns.js'
 import { compactForegroundIfNeeded } from '../domain/foreground-compaction.js'
+import { isPreviewHost } from '../domain/host-compatibility.js'
 import { sessionEvents } from '../domain/session-events.js'
 import { RETAINED_ROUNDS_WINDOW_SHARE, STORY_VOLUMES_WINDOW_SHARE, estimateStoryTokens } from '../domain/story-compaction.js'
 import { compactWholeTurnsNow } from '../domain/whole-turn-maintenance.js'
@@ -19,6 +21,7 @@ function str(v) {
 
 export function installTavernCompaction(ctx, {
   agentRegistry,
+  hostCompatibility,
   modelSelection,
   foregroundSessionHost,
   wholeReads,
@@ -38,6 +41,7 @@ export function installTavernCompaction(ctx, {
   getPluginApi,
   queueSettlement,
 }) {
+  const preview = isPreviewHost(hostCompatibility)
   const compactionTimers = new Map()
   const compactionAbort = new AbortController()
   const overflowingCompactions = new Set()
@@ -116,7 +120,7 @@ export function installTavernCompaction(ctx, {
     let deltaText = ''
     const rawSessionId = str(sessionId)
     const compactionSessionId = rawSessionId ? `tavern-compaction:${rawSessionId}` : `tavern-compaction:${randomUUID()}`
-    for await (const event of ctx.llm.stream({
+    const request = {
       sessionId: compactionSessionId,
       provider: selection.provider,
       model: selection.model,
@@ -124,7 +128,11 @@ export function installTavernCompaction(ctx, {
       signal,
       ...(selection.reasoningEffort ? { reasoningEffort: selection.reasoningEffort } : {}),
       messages,
-    })) {
+    }
+    const stream = input => ctx.llm.stream(input)
+    const events = preview && messages.at(-1)?.id === 'tavern-compaction:directive'
+      ? boundedCompaction(ctx, request, stream) : stream(request)
+    for await (const event of events) {
       if (event?.type === 'block-end' && event.block?.type === 'text') closedText += event.block.text
       else if (event?.type === 'text-delta' && typeof event.text === 'string') deltaText += event.text
       if (event?.type === 'finish' && event.reason?.kind !== 'stop') {
@@ -165,6 +173,7 @@ export function installTavernCompaction(ctx, {
     })
     if (result.changed && result.compaction) {
       await updateChat(chat.id, current => {
+        if (preview) signal?.throwIfAborted()
         if (result.compaction.throughMessageUid && Array.isArray(current.messages)) {
           const cutIdx = current.messages.findLastIndex(row => row?.role === 'assistant' && Number(row.turn) === Number(result.compaction.throughTurn))
           if (cutIdx >= 0 && !current.messages[cutIdx].messageUid) {
@@ -257,6 +266,15 @@ export function installTavernCompaction(ctx, {
       try { return await compactionPolicyFor(target, trigger, signal, fallback, forced) }
       finally { overflowingCompactions.delete(target.session.id) }
     }, {
+      summarize: preview ? async (owner, native, input, target, signal) => {
+        const id = target.session.id
+        const background = backgroundAgentRunner.owns(id)
+        const chat = background ? null : await chatHeaderForSession(id, ['mode'])
+        if (background || chat?.mode === 'card') {
+          return summarizeNativeCompaction(owner, native, input, target, signal)
+        }
+        return native.call(owner, input, target, signal)
+      } : undefined,
       compactNow: async (native, target, signal, sourceCommandId) => {
         const ownsBackground = backgroundAgentRunner.owns(target.session.id)
         const chat = ownsBackground ? null : await sessionStateForSession(target.session.id)
@@ -274,7 +292,7 @@ export function installTavernCompaction(ctx, {
         return ownsBackground || chat?.mode === 'card'
           ? compactWholeTurnsNow(engine, native, target, signal, sourceCommandId) : native.call(engine, target, signal, sourceCommandId)
       },
-      compactPressure: async (native, target, proposedHeader, signal, modelSwitch) => {
+      compactPressure: async (native, target, proposedHeader, signal, modelSwitch, ...rest) => {
         // 堵住 DSH 宿主切换模型时绕过 compactIfNeeded 直接调用 compactPressure 报错 MODEL_SWITCH_COMPACTION_FAILED 的缺口：
         // 前台 story/script 的模型请求历史由权威 Chat 投影构建，不再以膨胀的原生 session.surface 判定压力。
         if (!backgroundAgentRunner.owns(target.session.id)) {
@@ -286,7 +304,7 @@ export function installTavernCompaction(ctx, {
             || (storyBackgroundSessions.has(target.session.id) ? 'background' : '')
           if (member && contextCompactionPolicy((await readTavernSettings()).contextCompaction).background.mode === 'off') return null
         }
-        return native.call(engine, target, proposedHeader, signal, modelSwitch)
+        return native.call(engine, target, proposedHeader, signal, modelSwitch, ...rest)
       },
       selectRegion: async (target, range) => {
         if (backgroundAgentRunner.owns(target.session.id)) return wholeTurnCompactionRange(target.session, range.start, range.end)
@@ -348,6 +366,9 @@ export function installTavernCompaction(ctx, {
       }
       const chat = await chatHeaderForSession(target.session.id, ['mode'])
       if (!chat || !['story', 'script'].includes(chat.mode)) return fallback()
+      // DSH 0.4 preview foreground overflow is owned by the terminal request hook.
+      // Only it can turn a committed Chat checkpoint into a body retry.
+      if (preview && trigger === 'context-overflow') return null
       const foregroundPolicy = contextCompactionPolicy((await readTavernSettings()).contextCompaction).foreground
       if (foregroundPolicy.mode === 'off') return null
       const pendingMessages = pendingCompactionMessages.get(target) || []

@@ -86,6 +86,25 @@ export function createResourceHandlers(deps) {
         const registry = ctx.get('workspaceRegistry')
         const workspace = registry?.get(workspaceId)
         if (!workspace) return resourcesRoot
+        const hasLegacyPath = typeof workspace.path === 'string' && workspace.path !== ''
+        const workspacePath = hasLegacyPath
+          ? workspace.path
+          : registry.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+        if (!workspacePath) return { workspaceId: workspace.id }
+        if (typeof registry.findByMainDirectory === 'function') {
+          let matches
+          try {
+            matches = await registry.findByMainDirectory(workspacePath)
+          } catch {
+            return resourcesRoot
+          }
+          if (Array.isArray(matches)) {
+            if (matches.some(item => item?.id === workspace.id)) return { workspaceId: workspace.id }
+            if (matches.length === 1) return { workspaceId: matches[0].id }
+            if (matches.length > 1) return { workspaceId: workspace.id }
+            return { path: workspacePath }
+          }
+        }
         // A directory junction can leave the stored path behind after relocation.
         // Use the host's canonical lookup before session.create can publish an unattached session.
         // A workspace copied from another platform can also keep an unqualified path
@@ -93,11 +112,11 @@ export function createResourceHandlers(deps) {
         // instead of failing every new game with that record still in the list.
         let resolved
         try {
-          resolved = await registry.resolveByPath(workspace.path)
+          resolved = await registry.resolveByPath(workspacePath)
         } catch {
           return resourcesRoot
         }
-        return resolved ? { workspaceId: resolved.id } : { path: workspace.path }
+        return resolved ? { workspaceId: resolved.id } : { path: workspacePath }
       }
       return resourcesRoot
     },
@@ -315,7 +334,6 @@ export function createResourceHandlers(deps) {
       const chat = await chatForSession(sessionId)
       if (!chat || groupOfMode(chat.mode) !== 'play') throw new Error('请先打开游玩会话')
       if (typeof args.path !== 'string') throw new Error('请选择预设')
-      if ((await sessionActivity(sessionId))?.busy || agentRegistry.get(sessionId)?.phase?.kind === 'running') throw new Error('请等待当前生成和后台任务完成后再应用预设')
       const snapshot = args.path === '' ? null : await runtimePresets.fullSnapshot(args.path)
       // Only a new turn while the preset loaded is a conflict; display receipts and the like keep writing the save.
       const saved = await updateChat(chat.id, current => {

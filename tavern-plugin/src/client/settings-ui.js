@@ -2,6 +2,7 @@
 
 // Stroke icons on a 24-unit grid; label goes on the surrounding button.
 const ICON_PATHS = {
+    palette: "M12 3a9 9 0 1 0 0 18c1.7 0 2.3-1.3 1.5-2.5-1.5-2.4.2-4.5 2.5-4.5h2a3 3 0 0 0 3-3c0-4.5-4-8-9-8ZM7 10h.15M11 7.5h.15M15.5 8.5h.15M7.8 14.5h.15",
     plus: "M12 5v14M5 12h14",
     upload: "M12 15V4M7.5 8.5 12 4l4.5 4.5M5 14.5v4A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-4",
     download: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 14.5v4A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5v-4",
@@ -70,25 +71,6 @@ function Icon(props) {
     const size = props.size || 16;
     return h("svg", { className: "fork-icon", viewBox: "0 0 24 24", width: size, height: size, fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true, focusable: "false" },
         h("path", { d: ICON_PATHS[props.name] || "" }));
-}
-
-// Foldable settings sections: the whole header toggles (except its buttons / switches / inputs);
-// the choice is remembered per section. Folded sections keep only their header (CSS).
-const FOLD_PREF = "fork-settings-fold";
-function useFold(key, initialOpen) {
-    const [open, setOpen] = React.useState(function () {
-        try { const saved = JSON.parse(localStorage.getItem(FOLD_PREF) || "{}")[key]; return typeof saved === "boolean" ? saved : initialOpen !== false; } catch (_) { return initialOpen !== false; }
-    });
-    function set(next) {
-        setOpen(next);
-        try { const all = JSON.parse(localStorage.getItem(FOLD_PREF) || "{}"); all[key] = next; localStorage.setItem(FOLD_PREF, JSON.stringify(all)); } catch (_) {}
-    }
-    const head = {
-        className: "fork-bubble-section-head is-foldable", tabIndex: 0, "aria-expanded": open, title: open ? (globalThis.__dshTavernT?.("settingsUi.a5ce8379") ?? "点击收起") : (globalThis.__dshTavernT?.("settingsUi.b98e8359") ?? "点击展开"),
-        onClick: event => { if (event.target.closest("button, input, select, textarea, label, a, [role='tooltip'], .fork-help-tip")) return; set(!open); },
-        onKeyDown: event => { if ((event.key === "Enter" || event.key === " ") && event.target === event.currentTarget) { event.preventDefault(); set(!open); } }
-    };
-    return [open, head, React.createElement("span", { className: "fork-fold-chevron", "aria-hidden": true }, React.createElement(Icon, { name: "chevron", size: 14 }))];
 }
 
 // Floating panels (menus, tooltips) are placed in viewport coordinates from the trigger's rect: below it

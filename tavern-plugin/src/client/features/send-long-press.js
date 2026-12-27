@@ -7,8 +7,37 @@ const TAVERN_SEND_TOUCH_HIT_SLOP = 10;
 const TAVERN_SEND_TOUCH_MOVE_SLOP = 24;
 const TAVERN_SEND_HOLD_LABELS = /^(发送消息|排队发送|插话发送|停止|Send message|Queue message|Steer message|Stop)$/;
 const TAVERN_SEND_HOLD_READY_CLASS = "dsh-tavern-send-hold-ready";
-const TAVERN_SEND_HOLD_CLASS = "dsh-tavern-send-hold";
-const TAVERN_SEND_HOLD_FIRED_CLASS = "dsh-tavern-send-hold-fired";
+
+// 鼠标和触屏共用沿输入卡的进度与确认；临时图层不替换宿主编辑器或按钮。
+function showTavernSendTrace(button) {
+    const card = button.closest("[data-composer-card]");
+    const layer = document.createElement("div");
+    layer.className = "dsh-tavern-send-trace";
+    layer.setAttribute("aria-hidden", "true");
+    layer.style.setProperty("--hold-time", TAVERN_SEND_HOLD_MS + "ms");
+    const radius = parseFloat(getComputedStyle(card).borderBottomRightRadius) || 0;
+    const bounds = card.getBoundingClientRect(), key = button.getBoundingClientRect();
+    layer.style.setProperty("--key-right", bounds.right - key.right - card.clientLeft + "px");
+    layer.style.setProperty("--key-bottom", bounds.bottom - key.bottom - card.clientTop + "px");
+    layer.style.setProperty("--key-size", key.height + "px");
+    layer.innerHTML = `
+        <div class="dsh-tavern-send-caption">
+          <svg viewBox="0 0 24 24"><path d="M4 10a8.1 8.1 0 1 1 .6 6M4 4v6h6"/></svg>
+          <span></span>
+          <div class="dsh-tavern-send-disc">
+            <svg viewBox="0 0 24 24"><path d="M4 10a8.1 8.1 0 1 1 .6 6M4 4v6h6"/></svg>
+            <svg viewBox="0 0 24 24"><path d="M5 12l5 5 9-10"/></svg>
+          </div>
+        </div>
+        <svg class="dsh-tavern-send-rail">
+          <rect width="100%" height="100%" pathLength="1" stroke-dasharray="1 1"/>
+          <rect width="100%" height="100%" pathLength="1" stroke-dasharray="0 1"/>
+        </svg>`;
+    for (const rect of layer.querySelectorAll("rect")) rect.setAttribute("rx", Math.max(0, radius - 1.5));
+    layer.querySelector("span").textContent = globalThis.__dshTavernT?.("common.2e190570") ?? "重新生成";
+    card.appendChild(layer);
+    return layer;
+}
 
 // 全局开关（tavern-settings.json 的 longPressSendRegenerate）。缓存与广播监听属于客户端生命周期，
 // 不随某个会话插槽卸载：重挂后先复用已读到的值，再在后台校验，消除 RPC 返回前手势不生效的空窗。
@@ -47,6 +76,12 @@ function TavernSendLongPress(props) {
     React.useEffect(function () {
         if (!enabled || !isPlayMode(mode) || typeof document === "undefined") return undefined;
         let held = null, timer = null, mutedUntil = 0, mutedButton = null;
+        let trace = null, traceTimer = null;
+        function clearTrace() {
+            window.clearTimeout(traceTimer);
+            trace?.remove();
+            trace = null;
+        }
         const prepared = new Set();
         // Android / iOS 都提供 TouchEvent。支持时让触屏只走这一条通道，避免 PointerEvent
         // 被浏览器滚动、系统长按或宿主手势取消后，实际仍按着的手指被误判为已经松开。
@@ -106,11 +141,6 @@ function TavernSendLongPress(props) {
             });
             return nearest;
         }
-        function repaint(button, busy) {
-            if (!button) return;
-            button.classList.remove(TAVERN_SEND_HOLD_CLASS);
-            if (busy) button.classList.add(TAVERN_SEND_HOLD_FIRED_CLASS);
-        }
         function release(cancelled) {
             const press = held;
             if (timer !== null) { window.clearTimeout(timer); timer = null; }
@@ -119,7 +149,7 @@ function TavernSendLongPress(props) {
             if (press && !cancelled && !press.fired && Date.now() - press.startedAt >= TAVERN_SEND_HOLD_MS) void fire();
             held = null;
             if (!press) return false;
-            repaint(press.button, false);
+            if (!press.fired) clearTrace();
             if (press.source === "pointer") {
                 try {
                     if (press.button.hasPointerCapture && press.button.hasPointerCapture(press.id)) press.button.releasePointerCapture(press.id);
@@ -132,30 +162,45 @@ function TavernSendLongPress(props) {
             const press = held;
             if (!press) return;
             press.fired = true;
-            const button = press.button;
             const sessionId = current.current;
             // 松手紧跟一次 click，这次点击属于长按，不能把输入框的内容发出去。
             mutedUntil = Date.now() + 900;
-            mutedButton = button;
-            repaint(button, true);
-            // 每次完成长按都进入同一个提交流程；忙碌、目标与历史校验由 regenBody 决定并上报原因。
+            mutedButton = press.button;
+            if (trace) {
+                trace.classList.add("is-fired");
+                trace.querySelector("span").textContent = globalThis.__dshTavernT?.("playControls.ce456c34") ?? "正在重新生成正文…";
+                traceTimer = window.setTimeout(clearTrace, 650);
+            }
+            if (press.pointerType === "touch") {
+                // 原生震动和正文切换都可能阻塞 WebView。rAF 仍在绘制前，下一任务再提交，
+                // 让完整描边和勾号先上屏。切后台停帧时也不能丢掉已确认的长按。
+                await new Promise(resolve => {
+                    const frame = window.requestAnimationFrame(() => {
+                        window.clearTimeout(fallback);
+                        window.setTimeout(resolve, 0);
+                    });
+                    const fallback = window.setTimeout(() => {
+                        window.cancelAnimationFrame(frame);
+                        resolve();
+                    }, 100);
+                });
+                try { window.DshTavernNative?.haptic?.("threshold"); } catch (_) {}
+            }
+            // submitBodyRegeneration 已在请求开始和结束时通知正文刷新。
             try {
-                notifyRegenerating(sessionId, true);
                 await interactions.submitBodyRegeneration(sessionId, { tail: null, fresh: true }, "");
             }
             catch (error) { /* interactions 已经上报这次失败（错误中心里有完整原因） */ }
             finally {
-                window.setTimeout(function () { button.classList.remove(TAVERN_SEND_HOLD_FIRED_CLASS); }, 900);
                 // 正文换了、视图与故事列表一起收尾，玩家不必刷新页面看新的一楼。
-                notifyRegenerating(sessionId, false);
                 notifyTavernDataChanged(["sessions"], "play-controls");
             }
         }
         function start(button, source, id, pointerType, x, y) {
             if (held || !button) return;
             held = { button: button, source: source, id: id, pointerType: pointerType, x: x, y: y, startedAt: Date.now(), fired: false };
-            button.classList.remove(TAVERN_SEND_HOLD_FIRED_CLASS);
-            button.classList.add(TAVERN_SEND_HOLD_CLASS);
+            clearTrace();
+            trace = showTavernSendTrace(button);
             if (source === "pointer") {
                 try { if (button.setPointerCapture) button.setPointerCapture(id); }
                 catch (error) { /* disabled 按钮可能拒绝捕获；window 上的监听仍然完整。 */ }
@@ -249,6 +294,7 @@ function TavernSendLongPress(props) {
         window.addEventListener("blur", onBlur);
         return function () {
             release(true);
+            clearTrace();
             if (observer) observer.disconnect();
             prepared.forEach(function (button) { button.classList.remove(TAVERN_SEND_HOLD_READY_CLASS); });
             window.removeEventListener("pointerdown", onPointerDown, true);

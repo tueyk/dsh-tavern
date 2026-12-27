@@ -44,8 +44,10 @@ function nativeSidebarLayout(host, state, handles, actions, pins = new Set()) {
 		}
 	}
 	// Canvas resolves CSS Color 4 and translucent theme colors into Android ARGB.
-	const colors = { ink: style(root).color, muted: style(heading).color, accent: style(modes.querySelector(".active")).color,
-			track: style(modes).backgroundColor, tab: style(modes.querySelector(".active")).backgroundColor,
+	const activeMode = modes.querySelector(".active");
+	const modeIndicator = modes.dataset.sliding === "ready" ? modes.querySelector(".dsh-sliding-indicator") : null;
+	const colors = { ink: style(root).color, muted: style(heading).color, accent: style(activeMode).color,
+			track: style(modes).backgroundColor, tab: style(modeIndicator || activeMode).backgroundColor,
 			border: style(create).borderTopColor, fill: style(create).backgroundColor,
 			bg: style(one(".dsh-tavern-side-collapse")).backgroundColor,
 			selected: style(list.querySelector(".dsh-tavern-side-row.active")).backgroundColor };
@@ -83,8 +85,10 @@ function connectTavernDrawer(host, port, model) {
 	let refresh = 0;
 	let serial = 0;
 	let pending = null;
+	let activeSwitch = null;
+	let pendingPublish = false;
 	let storyHold = null;
-	let storyHoldTimeout = 0;
+	let restoration = null;
 	let timer = 0;
 	let frame = 0;
 	let deadline = 0;
@@ -146,6 +150,10 @@ function connectTavernDrawer(host, port, model) {
 				show("settings");
 				route.controller = new host.AbortController();
 				if (openSettingsSection(undefined, route.controller.signal) === false) endPanel(route, { failed: true });
+				else {
+					// The native footer owns this tap; the host opens settings through untrusted clicks.
+					try { host.DshTavernNative?.haptic?.("tap"); } catch (_) {}
+				}
 			} else if (id === "manage") {
 				show("manage");
 				state.manage();
@@ -157,7 +165,16 @@ function connectTavernDrawer(host, port, model) {
 				const result = confirmSession(state, id.slice(0, split), id.slice(split + 1));
 				// Players can disable individual confirmations.
 				route.node = host.document.querySelector(nativePrompt);
-				if (!route.node) return endPanel(route, { terminal: true });
+				if (!route.node) {
+					// Without a confirmation dialog the operation itself must finish before handoff.
+					action = message;
+					const finishAction = ok => {
+						action = null;
+						endPanel(route, ok === false ? { failed: true } : { terminal: true });
+					};
+					Promise.resolve(result).then(finishAction, () => finishAction(false));
+					return;
+				}
 				route.kind = "confirm";
 				waitForPanel(request, nativePrompt);
 				Promise.resolve(result).then(value => endPanel(route, { restore: value === false }), () => endPanel(route, { restore: true }));
@@ -212,50 +229,196 @@ function connectTavernDrawer(host, port, model) {
 	}
 	const send = message => port.postMessage(JSON.stringify(message));
 	function setStoryHold(request) {
-		host.clearTimeout(storyHoldTimeout);
 		storyHold = request;
 		host.__dshNativeStorySceneHold = request?.id || null;
 		host.dispatchEvent?.(new host.Event("dsh-native-story-scene"));
+	}
+	function getTransitionCover() {
+		return typeof tavernStoryTransitionCover !== "undefined" ? tavernStoryTransitionCover : host.__dshStoryTransitionCover;
+	}
+	function abortActiveSwitch() {
+		if (!activeSwitch) return;
+		activeSwitch.controller.abort();
+		activeSwitch = null;
+	}
+	function coverVisible(request) {
+		if (!request || !request.coverToken) return false;
+		const cover = getTransitionCover();
+		return Boolean(cover && typeof cover.isVisible === "function" && cover.isVisible(request.id, request.coverToken));
+	}
+	function startBackgroundSelect(request, row, deferFrame = false) {
+		abortActiveSwitch();
+		const controller = new host.AbortController();
+		const switchTask = activeSwitch = { id: row.sessionId, request: request.request, controller, coverToken: request.coverToken };
+		const run = () => {
+			if (disposed || activeSwitch !== switchTask || controller.signal.aborted) return;
+			Promise.resolve().then(() => {
+				if (disposed || activeSwitch !== switchTask || controller.signal.aborted) return;
+				return model.current.select(row, controller.signal);
+			}).catch(async err => {
+				if (disposed || activeSwitch !== switchTask || controller.signal.aborted) return;
+				getTransitionCover()?.cancel?.(row.sessionId, request.coverToken);
+				const latest = model.current;
+				if (request.previous && request.previous !== row.sessionId && latest.current === row.sessionId) {
+					const previousRow = latest.history.find(item => item.sessionId === request.previous);
+					if (previousRow) {
+						try { await latest.select(previousRow, controller.signal); } catch (_) {}
+					}
+				}
+				try { latest.onError?.(err); } catch (_) {}
+				publish();
+			}).finally(() => {
+				if (activeSwitch === switchTask) activeSwitch = null;
+			});
+		};
+		if (deferFrame && typeof host.requestAnimationFrame === "function") {
+			host.requestAnimationFrame(run);
+		} else {
+			run();
+		}
 	}
 	function clearPending() {
 		host.clearTimeout(timer);
 		host.clearTimeout(deadline);
 		host.cancelAnimationFrame(frame);
 		pending = null;
+		if (pendingPublish && !disposed) {
+			pendingPublish = false;
+			if (!refresh) refresh = host.setTimeout(() => { refresh = 0; publish(); }, 250);
+		}
+	}
+	function stopRestoration() {
+		if (!restoration) return;
+		restoration.controller.abort();
+		host.clearTimeout(restoration.timer);
+		restoration = null;
 	}
 	function finish(request, ok) {
 		if (disposed || pending !== request) return;
+		if (!ok && request.coverToken) getTransitionCover()?.cancel?.(request.id, request.coverToken);
 		clearPending();
-		if (storyHold === request) {
-			if (ok) storyHoldTimeout = host.setTimeout(() => setStoryHold(null), 10000);
-			else setStoryHold(null);
-		}
+		if (!ok) request.controller.abort();
+		if (storyHold === request) setStoryHold(null);
 		send({ type: ok ? "ready" : "failed", request: request.request });
 	}
+	function inViewport(node) {
+		if (!node || !node.getClientRects().length || node.closest("[hidden], [inert], [aria-hidden=true]")) return false;
+		// checkVisibility covers display:none, content-visibility, opacity and visibility
+		// in Chromium/modern Android WebViews without walking ancestors via getComputedStyle.
+		if (typeof node.checkVisibility === "function") {
+			if (node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) === false) return false;
+		} else {
+			for (let el = node; el; el = el.parentElement) {
+				const style = host.getComputedStyle(el);
+				if (style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return false;
+			}
+		}
+		const rect = node.getBoundingClientRect();
+		const viewport = host.visualViewport;
+		const left = viewport?.offsetLeft || 0, top = viewport?.offsetTop || 0;
+		return rect.width > 0 && rect.height > 0 &&
+			rect.right > left && rect.bottom > top &&
+			rect.left < left + (viewport?.width || host.innerWidth) &&
+			rect.top < top + (viewport?.height || host.innerHeight);
+	}
 	function targetVisible(request) {
-		return model.current.current === request.id && Array.from(
-			host.document.querySelectorAll("[data-conversation-session]")
-		).some(node => node.getAttribute("data-conversation-session") === request.id &&
-			node.getAttribute("data-content-phase") !== "settling" &&
-			node.getAttribute("data-conversation-variant") !== "embedded" &&
-			!node.closest("[hidden], [inert]") && node.getClientRects().length);
+		if (model.current.current !== request.id) return false;
+		const primary = [];
+		const nodes = host.document.querySelectorAll("[data-conversation-session]");
+		for (let i = 0; i < nodes.length; i++) {
+			const node = nodes[i];
+			// DSH 0.2.2-rc.5 marks embedded ConversationContent with the CSS
+			// module's _embeddedBody class, not data-conversation-variant.
+			if (node.closest('[data-conversation-variant="embedded"], [class*="_embeddedBody"], .embeddedBody')) continue;
+			if (!inViewport(node)) continue;
+			const visibleScrolls = [];
+			const scrolls = node.querySelectorAll("[data-conversation-scroll]");
+			for (let j = 0; j < scrolls.length; j++) {
+				const scroll = scrolls[j];
+				if (scroll.closest("[data-conversation-session]") === node && inViewport(scroll)) visibleScrolls.push(scroll);
+			}
+			if (visibleScrolls.length) primary.push({ node, scrolls: visibleScrolls });
+		}
+		// A retained or transitioning previous main is not a drawable target.
+		if (primary.length !== 1 || primary[0].node.getAttribute("data-conversation-session") !== request.id ||
+			primary[0].node.getAttribute("data-content-phase") === "settling") return false;
+		if (!request.expectStory) return true;
+		// A host scroll viewport can exist several frames before the story
+		// portal. Require the mounted target's held original scene (or the
+		// renderer's deliberate native/error fallback), never an empty shell.
+		return primary[0].scrolls.some(scroll =>
+			Array.from(scroll.querySelectorAll("[data-story-session], [data-story-fallback-session]")).some(scene =>
+				scene.closest("[data-conversation-scroll]") === scroll &&
+				(scene.getAttribute("data-story-fallback-session") === request.id ||
+					scene.getAttribute("data-story-session") === request.id && scene.hasAttribute("data-story-held") && scene.getClientRects().length)));
+	}
+	function cancelSession(request, failed = false) {
+		if (pending !== request) return;
+		clearPending();
+		request.controller.abort();
+		if (storyHold === request) setStoryHold(null);
+		if (failed) send({ type: "failed", request: request.request });
+		stopRestoration();
+		const previous = request.previous;
+		if (!previous) return;
+		const controller = new host.AbortController();
+		const recovery = restoration = { request: request.request, controller };
+		// Cancel can arrive after replaceMain. Restore the original main under
+		// the still visible list. A newer selection aborts this recovery too.
+		const state = model.current;
+		const current = state.currentSession?.() ?? state.current;
+		const row = state.history.find(item => item.sessionId === previous);
+		Promise.resolve().then(() => {
+			controller.signal.throwIfAborted();
+			if (current === request.id && previous !== current && row) return state.select(row, controller.signal);
+		}).then(() => {
+			if (restoration !== recovery) return;
+			let remaining = 132;
+			const bounded = () => {
+				if (restoration !== recovery) return;
+				if (remaining-- === 0) return stopRestoration();
+				if (targetVisible({ id: previous })) {
+					stopRestoration();
+					publish();
+					send({ type: "cancelled", request: request.request, id: previous });
+				} else recovery.timer = host.setTimeout(bounded, 60);
+			};
+			bounded();
+		}, () => { if (restoration === recovery) stopRestoration(); });
+	}
+	function checkCoverVisible(request) {
+		if (disposed || pending !== request) return;
+		if (coverVisible(request)) {
+			frame = host.requestAnimationFrame(() => {
+				if (disposed || pending !== request) return;
+				if (coverVisible(request)) {
+					request.ready = true;
+					send({ type: "ready", request: request.request });
+				} else checkCoverVisible(request);
+			});
+		} else timer = host.setTimeout(() => checkCoverVisible(request), 16);
 	}
 	function checkVisible(request) {
 		if (disposed || pending !== request) return;
 		if (targetVisible(request)) {
 			frame = host.requestAnimationFrame(() => {
 				if (disposed || pending !== request) return;
-				if (targetVisible(request)) finish(request, true);
-				else checkVisible(request);
+				if (targetVisible(request)) {
+					if (request.value !== "scene") finish(request, true);
+					else {
+						request.ready = true;
+						send({ type: "ready", request: request.request });
+					}
+				} else checkVisible(request);
 			});
-		} else timer = host.setTimeout(() => checkVisible(request), 60);
+		} else timer = host.setTimeout(() => checkVisible(request), 16);
 	}
 	function publish() {
 		const state = model.current;
 		actions.clear();
 		const layout = layoutEnabled && nativeSidebarLayout(host, state, handles, actions, pins);
 		const data = {
-			type: "list", active: state.current, collapsed: state.collapsed,
+			type: "list", active: state.current, collapsed: state.collapsed, sceneHandoff: 2,
 			rows: state.history.map(row => ({
 				id: row.sessionId, title: String(state.title(row) || "").slice(0, 120),
 				card: String(row.cardName || "").slice(0, 80), favorite: !!row.favorite,
@@ -348,7 +511,11 @@ function connectTavernDrawer(host, port, model) {
 		if (panelFrame) host.cancelAnimationFrame(panelFrame);
 		covered(false);
 		host.clearTimeout(refresh);
+		pending?.controller.abort();
+		abortActiveSwitch();
+		if (pending?.coverToken) getTransitionCover()?.cancel?.(pending.id, pending.coverToken);
 		clearPending();
+		stopRestoration();
 		if (storyHold) setStoryHold(null);
 		if (host.__dshOpenNativeDrawer === open) delete host.__dshOpenNativeDrawer;
 		send({ type: "detach" });
@@ -369,12 +536,51 @@ function connectTavernDrawer(host, port, model) {
 			return;
 		}
 		const state = model.current;
+		if (message.type === "cancelSession") {
+			if (pending?.request === message.request) {
+				if (pending.coverToken) {
+					const req = pending;
+					clearPending();
+					req.controller.abort();
+					getTransitionCover()?.cancel?.(req.id, req.coverToken);
+					publish();
+					send({ type: "cancelled", request: req.request, id: req.previous });
+				} else cancelSession(pending);
+			}
+			return;
+		}
+		if (message.type === "checkReveal") {
+			if (pending?.request === message.request && pending.ready) {
+				if (pending.coverToken) {
+					if (coverVisible(pending)) send({ type: "revealReady", request: message.request });
+					else {
+						pending.ready = false;
+						checkCoverVisible(pending);
+					}
+				} else if (targetVisible(pending)) send({ type: "revealReady", request: message.request });
+				else {
+					pending.ready = false;
+					checkVisible(pending);
+				}
+			}
+			return;
+		}
 		if (message.type === "revealSession") {
+			if (pending?.request === message.request && (pending.ready || pending.coverToken)) {
+				const req = pending;
+				clearPending();
+				if (req.coverToken) {
+					getTransitionCover()?.releaseHold?.(req.id, req.coverToken);
+					startBackgroundSelect(req, req.row, true);
+				}
+			}
 			if (storyHold?.request === message.request) setStoryHold(null);
 			return;
 		}
 		if (message.type === "cancelPanel" || message.type === "panelBack") {
 			if (direct && message.request === direct.request) {
+				// With confirmation skipped there is no panel to dismiss. Keep the route for the result.
+				if (action?.request === direct.request) return;
 				const prompt = host.document.querySelector(nativePrompt);
 				if (message.type === "cancelPanel") cancelPanel(direct);
 				else if (prompt) dismissDialog(prompt);
@@ -413,21 +619,54 @@ function connectTavernDrawer(host, port, model) {
 		const row = state.history.find(item => item.sessionId === message.id);
 		if (!row || pending || action || state.busy || !state.collapsed) {
 			send({ type: "failed", request: serial });
+			if (!pending && targetVisible({ id: state.current })) send({ type: "cancelled", request: serial, id: state.current });
 			return;
 		}
+		stopRestoration();
+		abortActiveSwitch();
 		pending = message;
+		message.controller = new host.AbortController();
+		message.previous = state.currentSession?.() ?? state.current;
+		message.row = row;
+		const cover = message.value === "scene" ? getTransitionCover() : null;
+		if (cover && typeof cover.begin === "function") {
+			try { state.prefetch?.(row.sessionId); } catch (_) {}
+			const kind = state.play === false ? "plain" : (state.play === true || !row.mode || row.mode !== "card" ? "story" : "plain");
+			message.coverToken = cover.begin(row.sessionId, {
+				held: true,
+				kind,
+				title: typeof state.title === "function" ? state.title(row) : "",
+				cardPath: typeof state.resolveCardPath === "function" ? state.resolveCardPath(row) : (row.cardPath || ""),
+			});
+			deadline = host.setTimeout(() => {
+				if (pending === message) {
+					const req = message;
+					clearPending();
+					req.controller.abort();
+					cover.cancel?.(req.id, req.coverToken);
+					send({ type: "failed", request: req.request });
+				}
+			}, 8000);
+			checkCoverVisible(message);
+			return;
+		}
+		message.expectStory = message.value === "scene" && state.play === true;
 		if (message.value === "scene") setStoryHold(message);
-		deadline = host.setTimeout(() => finish(message, false), 8000);
+		deadline = host.setTimeout(() => {
+			if (message.value === "scene") cancelSession(message, true);
+			else finish(message, false);
+		}, 8000);
 		Promise.resolve().then(() => {
-			if (!disposed && pending === message) return state.select(row);
+			if (!disposed && pending === message) return state.select(row, message.controller.signal);
 		}).then(() => checkVisible(message), async () => {
 			// An opening can fail after replaceMain. Restore only if the failed
 			// target is still selected and the previous save is still available.
 			if (disposed || pending !== message) return;
+			if (message.value === "scene") return cancelSession(message, true);
 			const latest = model.current;
 			const previousRow = latest.history.find(item => item.sessionId === state.current);
 			if (previousRow && state.current !== message.id && latest.current === message.id) {
-				try { await latest.select(previousRow); } catch (_) { /* report failure below */ }
+				try { await latest.select(previousRow, message.controller.signal); } catch (_) { /* report failure below */ }
 			}
 			finish(message, false);
 		});
@@ -435,7 +674,12 @@ function connectTavernDrawer(host, port, model) {
 	publish();
 	return {
 		schedule() {
-			if (disposed || refresh) return;
+			if (disposed) return;
+			if (pending) {
+				pendingPublish = true;
+				return;
+			}
+			if (refresh) return;
 			refresh = host.setTimeout(() => { refresh = 0; publish(); }, 50);
 		},
 		dispose

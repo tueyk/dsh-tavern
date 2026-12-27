@@ -1,5 +1,5 @@
 'use strict';
-function createStageViews({React, ReactDOM, window, document, navigation, useBubbles, useGalEntryLoader, GalStage, Icon, usePages, Markdown = null, leases = null, portable = () => false}) {
+function createStageViews({React, ReactDOM, window, document, navigation, useBubbles, settingsFailed = () => false, watchSettings = () => () => {}, useGalEntryLoader, GalStage, Icon, leases = null, portable = () => false, stageExited = () => {}}) {
 const cleanups = new Set();
 let disposed = false;
 function own(cleanup) {
@@ -22,11 +22,11 @@ function dispose() {
     }
     if (errors.length) throw new AggregateError(errors, 'Stage host cleanup failed');
 }
-const {galStageAvailable, galCoverChat, galUncover, galHandoverEnd, galActive, galMenuRequest, galEscapeLock, galLeave, galEnter} = navigation;
-function useGalOn(sessionId) {
+const {galStageAvailable, galCoverChat, galUncover, galHandoverEnd, galActive, galMenuRequest, galEscapeLock, galLeave, galEnter, galEnterCurrent} = navigation;
+function useGalOn(sessionId, onStageOff) {
     const enabled = React.useSyncExternalStore(galStageAvailable.subscribe, galStageAvailable.get);
     const active = React.useSyncExternalStore(galActive.subscribe, galActive.get);
-    const data = useBubbles(sessionId, enabled && Boolean(sessionId));
+    const data = useBubbles(sessionId, enabled && Boolean(sessionId), undefined, true, onStageOff);
     // The stage opens with 对话气泡 or 舞台模式 on for this card: either is a way the card shows on it (the two are independent).
     const available = !disposed && enabled && Boolean(data && data.cardPath && data.config && (data.config.enabled || data.config.stage?.enabled));
     // 舞台模式 in effect for this card (card-stage-settings.js effectiveCardStage, projected as config.stage.enabled): the one
@@ -129,6 +129,8 @@ function boundaryType() {
         componentDidCatch(error,info) {
             window.console?.error((globalThis.__dshTavernT?.("stageViews.e3d13cb2") ?? "[dsh-tavern-stage] 舞台渲染失败"),error,info?.componentStack || '');
             this.recover();
+            leases?.refuse(this.props.sessionId);
+            stageExited(this.props.sessionId, true);
         }
         render() {
             if (!this.state.failed) return this.props.children;
@@ -145,17 +147,33 @@ function boundaryType() {
 }
 // 舞台借用: while this session's stage can show it (the stage loaded, the card's 舞台模式 in effect: useGalOn leasable), the stage is the consumer of its
 // lease, open or not, so a game played on the stage never falls back to its page view just because the player stepped out
-// to the chat; the chat's way back is the opening floor's 回到舞台 (GalStageOpeningEntry). Inside the boundary: a failed
+// to the chat; the chat's way back is the header's 舞台 and a card's own opening (GalStageEntryButton). Inside the boundary: a failed
 // stage detaches and the game keeps its page view.
 function StageStandby(props) {
-    const state = useGalOn(props.sessionId);
+    const state = useGalOn(props.sessionId, leases.stageOff);
+    const unreadable = React.useSyncExternalStore(watchSettings, () => settingsFailed(props.sessionId));
     React.useEffect(() => state.leasable ? leases.attach(props.sessionId) : undefined, [props.sessionId, state.leasable]);
+    React.useEffect(() => { if (unreadable) leases.refuse(props.sessionId); }, [props.sessionId, unreadable]);
+    // A stage taken away while it showed this session (its game, or open on the story) is told once (stageExited). The player
+    // leaving it, or going to another chat, is not: the stage could still show it. A stage that threw is told by the boundary.
+    const lease = useLease(props.sessionId), shown = React.useRef('');
+    React.useEffect(() => {
+        const lostGame = shown.current === 'game' && !state.leasable;
+        const taken = lostGame || (shown.current === 'story' && !state.available);
+        // Bubbles can keep the story portal above the returning game page. Only
+        // leave the open stage that just lost its game, not a story or another chat.
+        const uncoverGame = lostGame && state.on && galActive.get() === props.sessionId;
+        shown.current = state.leasable && lease ? 'game' : state.on && !uncoverGame ? 'story' : '';
+        if (uncoverGame) (navigation.galLeaveNow || galLeave)();
+        if (taken) stageExited(props.sessionId);
+    }, [props.sessionId, state.available, state.leasable, state.on, lease]);
+    React.useEffect(() => () => { if (shown.current && (disposed || !galStageAvailable.get())) stageExited(props.sessionId); }, [props.sessionId]);
     return null;
 }
 function GalStageHost(props) {
     const active = React.useSyncExternalStore(galActive.subscribe,galActive.get);
     const h = React.createElement;
-    return h(boundaryType(),{key:props.sessionId},
+    return h(boundaryType(),{key:props.sessionId,sessionId:props.sessionId},
         leases && !disposed ? h(StageStandby,{sessionId:props.sessionId}) : null,
         !disposed && active === props.sessionId ? h(StagePortal,props) : null);
 }
@@ -173,38 +191,14 @@ function GalStageToggle(props) {
         React.createElement(Icon, { name: "stage", size: 16 }), React.createElement("span", null, (globalThis.__dshTavernT?.("common.9c9d0fd9") ?? "舞台")));
 }
 
-// The opening floor of a card played on the stage: a card that greets the player with a page on entering the stage (a
-// title page, showOn stage-enter), or a game borrowing the stage (舞台借用). Its greeting (children, the host's own
-// rendering of the opening) sits in the card's opening panel, read from the card's standard fields only: the cover,
-// the name, one 进入舞台 / 回到舞台 and, with creator notes, 阅读介绍 unfolding them as Markdown. Every other floor,
-// and this one while the stage is open, is the greeting as it is.
-function GalStageOpeningEntry(props) {
-    const state = useGalOn(props.sessionId);
-    const pages = usePages ? usePages(props.sessionId) : null;
-    const lease = useLease(props.sessionId);
-    const titlePage = !!pages?.pages?.some(page => page.showOn?.event === 'stage-enter');
-    const [reading, setReading] = React.useState(false);
-    const [brokenCover, setBrokenCover] = React.useState('');
-    const notesId = React.useId();
-    const h = React.createElement;
-    if (!state.available || state.on || (!titlePage && !lease)) return h(React.Fragment, null, props.children);
-    const card = props.card || {}, name = String(card.name || '').trim(), notes = String(card.notes || '').trim();
-    const cover = card.cover && card.cover !== brokenCover ? card.cover : '';
-    const readLabel = reading ? (globalThis.__dshTavernT?.("stageViews.eee670a4") ?? "收起介绍") : (globalThis.__dshTavernT?.("stageViews.7289a572") ?? "阅读介绍");
-    return h("section", { className: "fork-gal-opening-entry", "data-fk-context": "stage-classic", "aria-label": name || (globalThis.__dshTavernT?.("stageViews.4165417d") ?? "舞台游玩"), "data-cover": cover ? "" : undefined },
-        cover ? h("div", { className: "fork-gal-opening-backdrop", "aria-hidden": true, style: { backgroundImage: "url(" + JSON.stringify(cover) + ")" } }) : null,
-        h("div", { className: "fork-gal-opening-main" },
-            cover ? h("div", { className: "fork-gal-opening-cover" }, h("img", { src: cover, alt: "", decoding: "async", onError: () => setBrokenCover(cover) })) : null,
-            h("div", { className: "fork-gal-opening-text" },
-                name ? h("h2", { className: "fork-gal-opening-title" }, name) : null,
-                h("div", { className: "fork-gal-opening-greeting" }, props.children),
-                h("div", { className: "fork-gal-opening-actions" },
-                    h("button", { type: "button", className: "fork-gal-opening-enter", onClick: () => { if (!disposed) galEnter(props.sessionId); } },
-                        h(Icon, { name: "stage", size: 18 }), h("span", null, lease ? (globalThis.__dshTavernT?.("common.42352ad7") ?? "回到舞台") : (globalThis.__dshTavernT?.("stageViews.9056a684") ?? "进入舞台"))),
-                    notes ? h("button", { type: "button", className: "fork-gal-opening-read", "aria-expanded": reading, "aria-controls": notesId, onClick: () => setReading(value => !value) }, readLabel) : null))),
-        notes && reading ? h("div", { id: notesId, className: "fork-gal-opening-notes" }, Markdown ? h(Markdown, { text: notes }) : notes) : null);
+// The stage button a card's own opening places and styles (registerTurnView's stageEntry). By the header button's rule.
+function GalStageEntryButton({sessionId}) {
+    const state = useGalOn(sessionId), lease = useLease(sessionId), h = React.createElement;
+    if (!state.available) return null;
+    return h("button", { type: "button", className: "fork-gal-stage-entry", onClick: () => { if (!disposed) galEnterCurrent(sessionId); } },
+        h(Icon, { name: "stage", size: 18 }), h("span", null, lease ? (globalThis.__dshTavernT?.("common.42352ad7") ?? "回到舞台") : (globalThis.__dshTavernT?.("stageViews.9056a684") ?? "进入舞台")));
 }
 
-return {Host:GalStageHost, Toggle:GalStageToggle, OpeningEntry:GalStageOpeningEntry, dispose};
+return {Host:GalStageHost, Toggle:GalStageToggle, EntryButton:GalStageEntryButton, dispose};
 }
 if (typeof window === 'undefined' && typeof module !== 'undefined') module.exports = {createStageViews};

@@ -3,7 +3,7 @@ import path from 'node:path'
 import { promptSection } from '../domain/prompt-section.js'
 import { createModelStreamProgress } from '../domain/model-stream-progress.js'
 import { assertFrozenStageRequest } from '../domain/stage-shared-context.js'
-import { createImportContextPreparation, needsImportContextPreparation } from '../domain/import-context-preparation.js'
+import { createImportContextPreparation } from '../domain/import-context-preparation.js'
 import { createStoryCompactionRequest, nativelyRetainedRounds, replaceCompactionDirective, retainRecentStoryRounds, storyVolumeMerge, storyVolumePlan, usesStoryCompaction } from '../domain/story-compaction.js'
 import { installCompactionRequestProjection } from '../domain/compaction-request.js'
 import { installPrefixBoundReasoningProjection } from '../domain/prefix-bound-reasoning.js'
@@ -586,7 +586,10 @@ export function registerModelStreamHooks({
         if (owner && requestRecord) {
           // complete() 内部同步进入 chatId 写盘队列，evidence()/settled() 会自动等待落盘，
           // 无需在流结束 finally 阻塞主回合提交。
+          // A confirmed same-session rewind replaces the initial fallback statistics.
+          const confirmedCache = antigravityCache && getAntigravityCacheMeta(antigravityAdapted)
           void Promise.resolve(modelRequestLog.complete({ chatId: owner.id, id: requestRecord.id, sessionId, text: finalText, finish, usage, error: failure,
+            ...(confirmedCache && confirmedCache !== antigravityCache ? { antigravityCache: confirmedCache } : {}),
             interrupted: interrupted || (!failure && !finish) || finish?.kind === 'aborted' || options.signal?.aborted || Boolean(timing.interruption), timing }))
             .catch(error => { console.error('dsh-tavern: 模型结果日志写入失败', str(error && error.message || error)) })
         }

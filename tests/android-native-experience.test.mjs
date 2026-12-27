@@ -112,15 +112,21 @@ test('原生会话保留真实列表，目标可绘制才一次滑入，无任�
   assert.match(drawer, /shouldDelayChildPressedState\(\) \{ return false;/)
   assert.doesNotMatch(drawer, /sessionCover|sessionSkeleton|sessionSpinner|sessionTitle|new ProgressBar|drawRoundRect/)
   assert.match(drawer, /sheet\.getLayoutParams\(\)\.width = width;/)
-  assert.match(select, /HapticSoundEngine\.sessionSelected\([\s\S]*if \(active\.equals\(row\.id\) && !unresolvedSession\.equals\(row\.id\)\) \{\s*settle\(false\);\s*return;/)
+  assert.match(select, /HapticSoundEngine\.sessionSelected\([\s\S]*if \(active\.equals\(row\.id\) && cancelledRequest == 0 && !unresolvedSession\.equals\(row\.id\)\) \{\s*settle\(false\);\s*return;/)
   const pending = select.slice(select.indexOf('int request = pending'))
   assert.match(pending, /move\(1\);[\s\S]*channel\.send\("select", row\.id, request, "scene", null\);/)
   assert.doesNotMatch(pending, /settle\(false\)|postOnAnimation|setAlpha\(0\)/)
-  assert.match(drawer, /postVisualStateCallback\(pending, new WebView\.VisualStateCallback\(\) \{\s*@Override public void onComplete\(long request\) \{\s*if \(pending == request && !sessionFrameReady\) \{\s*sessionFrameReady = true;[\s\S]*channel\.send\("revealSession", null, pending\);[\s\S]*if \(pending == request\) settle\(false\);/)
-  assert.match(drawer, /if \(!target && !DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\) return;/)
-  assert.match(drawer, /void hide\(\) \{\s*if \(!DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\) return;/)
+  assert.match(drawer, /postVisualStateCallback\(pending,[\s\S]*if \(pending == request && !sessionFrameReady\)[\s\S]*channel.send\("checkReveal", null, pending\)/)
+  assert.match(drawer, /private final Runnable revealFallback =/)
+  assert.match(drawer, /postDelayed\(revealFallback, 100\);/)
+  assert.match(drawer, /removeCallbacks\(revealFallback\);\s*revealFallbackRequest = 0;/)
+  assert.match(drawer, /"revealReady"\.equals\(type\) && sceneHandoff/)
+  assert.match(drawer, /private void revealSession\(int request\) \{[\s\S]*sessionFrameReady = true;[\s\S]*channel\.send\("revealSession", null, request\);[\s\S]*if \(pending == request\) settle\(false\);/)
+  assert.match(drawer, /if \(!target && \(cancelledRequest != 0 \|\| !DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\)\) return;/)
+  assert.match(drawer, /void hide\(\) \{\s*if \(cancelledRequest != 0 \|\| !DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\) return;/)
   assert.match(drawer, /if \(progress == 0\) \{\s*if \(pending != 0 && sessionFrameReady\) finish\(true\);/)
-  assert.match(drawer, /if \(pending != 0\) return true;[\s\S]*if \(directRequest != 0\)/)
+  assert.match(drawer, /boolean back\(\) \{[\s\S]*if \(sceneHandoff && !sessionFrameReady\) cancelSelection\(false\);/)
+  assert.match(drawer, /cancelledRequest = request;[\s\S]*channel\.send\("cancelSession", null, request\)/)
   assert.match(drawer, /removeCallbacks\(timeout\);\s*sessionFrameReady = false;\s*pending = 0;/)
   assert.match(drawer, /if \(pending != 0 \|\| deferredList == null\) return;/)
   assert.doesNotMatch(select, /\.haptic\(|HapticSoundEngine\.get\(/)
@@ -145,6 +151,14 @@ test('APK 新建、管理和确认弹窗等网页绘制后再收起抽屉，Logo
   assert.match(pages, /root\.openPanel\(type \+ ":" \+ row\.id\)/)
   assert.doesNotMatch(pages, /revealConfirmation|directPanels|sessionActions/)
   assert.doesNotMatch(pages, /"library"|"startCard"|cardDetail/)
+  // 模式切换滑块、列表方向性过渡、分组折叠箭头平滑旋转与减弱动效门控
+  assert.match(sidebar, /private View modeIndicator;/)
+  assert.match(sidebar, /ValueAnimator\.ofFloat\(0f, 1f\)/)
+  assert.match(sidebar, /setInterpolator\(NativeSessionDrawer\.EASING\)/)
+  assert.match(sidebar, /animateListModeEnter\(/)
+  assert.doesNotMatch(sidebar, /modeIndicator\.setElevation|chromeWithoutModeActive/)
+  assert.match(sidebar, /ObjectAnimator\.ofFloat\(arrow, View\.ROTATION, target\)/)
+  assert.match(sidebar, /!root\.reduced && ValueAnimator\.areAnimatorsEnabled\(\)/)
 })
 
 test('原生侧栏不再保留旧版列表和切回网页侧栏的入口', () => {
@@ -152,7 +166,7 @@ test('原生侧栏不再保留旧版列表和切回网页侧栏的入口', () =>
   const drawer = readFileSync(path.join(BIONIC_DIR, 'NativeSessionDrawer.java'), 'utf8')
   assert.doesNotMatch(sidebar, /openSessionMenu|openPanel\("sidebar"|directPanels|sessionActions/)
   assert.doesNotMatch(drawer, /openPanel\("sidebar"|openPanel\("full"|heading, full|create, empty|private boolean navigation/)
-  assert.match(drawer, /void openPanel\(String id\) \{\s*if \(panelRequest != 0\) return;\s*panelRequest = directRequest = nextRequest\(\);\s*postDelayed\(panelTimeout, 2000\);\s*channel\.send\("panel", id, panelRequest\);/)
+  assert.match(drawer, /void openPanel\(String id\) \{\s*if \(panelRequest != 0 \|\| cancelledRequest != 0\) return;\s*panelRequest = directRequest = nextRequest\(\);\s*postDelayed\(panelTimeout, 2000\);\s*channel\.send\("panel", id, panelRequest\);/)
   assert.match(drawer, /if \(!layoutReady \|\| !collapsed \|\| pending != 0 \|\| width == 0 \|\| !web\.isShown\(\)\) return;/)
   assert.match(drawer, /JSONObject layout = data\.optJSONObject\("layout"\);[\s\S]*if \(layout != null\) \{\s*layoutReady = true;/)
 })
@@ -168,6 +182,33 @@ test('原生抽屉动作点击先给忙碌反馈，确认或失败后再恢复�
   assert.doesNotMatch(pages, /chooseModel|releaseModels/)
   assert.doesNotMatch(drawer, /cell\.setAlpha\(1f\);/)
 })
+
+// Set DSH_ANDROID_TEST_SERIAL to an emulator with animations enabled. Use a
+// separate package so this never replaces the installed Tavern or its data.
+function runSidebarTest(tc, tmp, dexDir, serial) {
+  const tools = path.dirname(tc.aapt2)
+  const pkg = 'io.github.flizzywine.dshtavern.sidebartest'
+  const runner = 'io.github.flizzywine.dshtavern.bionic.NativeSidebarTest'
+  const manifest = path.join(tmp, 'AndroidManifest.xml')
+  const apk = path.join(tmp, 'sidebar.apk')
+  const adb = (...args) => execFileSync('adb', ['-s', serial, ...args], { encoding: 'utf8', timeout: 30000 })
+  writeFileSync(manifest, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">
+    <application><activity android:name="android.app.Activity"/></application>
+    <instrumentation android:name="${runner}" android:targetPackage="${pkg}"/>
+  </manifest>`)
+  execFileSync(tc.aapt2, ['link', '-o', apk, '-I', tc.jar, '--manifest', manifest, '--min-sdk-version', '30'])
+  execFileSync('zip', ['-q', apk, 'classes.dex'], { cwd: dexDir })
+  const key = path.join(tmp, 'test.jks')
+  execFileSync(path.join(path.dirname(tc.java), 'keytool'), ['-genkeypair', '-alias', 'test', '-keyalg', 'RSA',
+    '-dname', 'CN=Test', '-keystore', key, '-storepass', 'android', '-keypass', 'android'], { stdio: 'pipe' })
+  execFileSync(path.join(tools, 'apksigner'), ['sign', '--ks', key, '--ks-pass', 'pass:android', apk])
+  adb('install', apk)
+  try {
+    assert.match(adb('shell', 'am', 'instrument', '-w', pkg + '/' + runner), /result=SIDEBAR_OK/)
+  } finally {
+    adb('uninstall', pkg)
+  }
+}
 
 test('Android Java 编译、DEX 打包与核心状态机 JVM 行为验收', (t) => {
   const tc = findToolchain()
@@ -211,6 +252,8 @@ test('Android Java 编译、DEX 打包与核心状态机 JVM 行为验收', (t) 
       'WebDownloads.java',
     ].map(f => path.join(BIONIC_DIR, f))
 
+    const serial = process.env.DSH_ANDROID_TEST_SERIAL
+    if (serial) javaFiles.push(path.join(REPO, 'tests/fixtures/NativeSidebarTest.java'))
     execFileSync(tc.javac, [
       '-encoding', 'UTF-8', '-source', '11', '-target', '11',
       '-classpath', tc.jar,
@@ -222,6 +265,8 @@ test('Android Java 编译、DEX 打包与核心状态机 JVM 行为验收', (t) 
       .trim().split('\n').filter(Boolean)
     execFileSync(tc.d8, ['--min-api', '30', '--lib', tc.jar, '--output', dexDir, ...classFiles], { stdio: 'pipe' })
     assert.ok(existsSync(path.join(dexDir, 'classes.dex')), 'd8 必须生成 classes.dex')
+
+    if (serial) runSidebarTest(tc, tmp, dexDir, serial)
 
     // 校验真实资源与清单能正常经 aapt2 compile + link 打包
     const resDir = path.join(tmp, 'res')
@@ -797,5 +842,5 @@ test('APK 会话列表按住时保留当前行，松手或取消后应用最新�
   assert.match(list, /ACTION_DOWN\) touchingSessions = handled;/)
   assert.match(drawer, /if \(pending != 0 \|\| \(\(touchingSessions \|\| .*&& data\.getBoolean\("collapsed"\)\)\) \{\s*deferredList = data;\s*return;/)
   assert.match(list, /ACTION_UP \|\| action == MotionEvent\.ACTION_CANCEL\) \{\s*touchingSessions = false;[\s\S]*post\([\s\S]*if \(!touchingSessions && open && !dragging\) flushList\(\)/)
-  assert.match(drawer, /void hide\(\) \{\s*if \(!DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\) return;\s*touchingSessions = false;/)
+  assert.match(drawer, /void hide\(\) \{\s*if \(cancelledRequest != 0 \|\| !DrawerMotion\.canCloseSession\(pending, sessionFrameReady\)\) return;\s*touchingSessions = false;/)
 })

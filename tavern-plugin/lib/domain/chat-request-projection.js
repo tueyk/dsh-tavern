@@ -1,6 +1,6 @@
 import { isCompactionCheckpoint } from './compaction-checkpoint.js'
 import { cardSystemPromptSnapshot, CARD_SYSTEM_PROMPT_SECTION } from './card-system-prompt.js'
-import { isProducerSource, isSystemPromptSource, sourceProducerName } from './message-source.js'
+import { isProducerSource, sourceProducerName } from './message-source.js'
 import { legacyMessageUid } from './message-uid.js'
 import { projectPlayerContent } from './player-input-content.js'
 import { promptSection, promptSectionBody } from './prompt-section.js'
@@ -452,7 +452,7 @@ export function projectChatHistoryMessages({
         id: stableId,
         role: 'user',
         content,
-        source: { kind: 'user' }
+        source: { kind: 'user', ...(row.storyEdited ? { storyEdited: true } : {}) }
       })
     } else {
       if (!text.trim()) continue
@@ -487,6 +487,7 @@ export function projectChatHistoryMessages({
         source: {
           kind: 'model',
           provider: 'dsh-tavern',
+          ...(row.storyEdited ? { storyEdited: true } : {}),
           model: row.greeting ? 'character-card' : 'chat-history'
         }
       })

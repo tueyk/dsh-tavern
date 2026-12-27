@@ -7,6 +7,18 @@ function nativeComposerLabels(projection) {
     return labels;
 }
 
+function nativeComposerQuickItems(items, limit) {
+    if (!Array.isArray(items)) return [];
+    const result = [];
+    for (const item of items) {
+        const value = String(item ?? "").trim();
+        if (!value) continue;
+        result.push(value);
+        if (result.length >= limit) break;
+    }
+    return result;
+}
+
 // Native chips occupy one U+FFFC each, just like detectText. Edit only the
 // gaps between surviving chips, right to left, to retain Lexical node identities.
 function applyNativeComposerText(input, original, result) {
@@ -39,10 +51,42 @@ function applyNativeComposerText(input, original, result) {
     }
 }
 
+function parseNativeColor(raw) {
+    if (typeof raw !== "string") return undefined;
+    const text = raw.trim();
+    const hex = text.match(/^#([0-9a-f]{6})$/i);
+    if (hex) {
+        const value = parseInt(hex[1], 16);
+        const r = (value >> 16) & 255, g = (value >> 8) & 255, b = value & 255;
+        return Math.max(r, g, b) - Math.min(r, g, b) > 30 ? value : undefined;
+    }
+    const rgb = text.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
+    if (!rgb) return undefined;
+    const r = +rgb[1], g = +rgb[2], b = +rgb[3];
+    return Math.max(r, g, b) - Math.min(r, g, b) > 30 ? (r << 16) | (g << 8) | b : undefined;
+}
+
+function readNativeEditorTheme(root) {
+    const doc = typeof document !== "undefined" ? document : null;
+    const input = root || doc?.querySelector?.("[data-composer-card] [data-composer-input]") || doc?.body;
+    const style = input && typeof getComputedStyle === "function" ? getComputedStyle(input) : null;
+    const rgb = style?.color?.match(/\d+/g)?.map(Number);
+    const dark = rgb ? (rgb[0] + rgb[1] + rgb[2] > 390) : false;
+    const card = input?.closest?.("[data-composer-card]") || doc?.querySelector?.("[data-composer-card]");
+    const primary = card?.querySelector?.('button[class*="_primary"][aria-busy]') || card?.querySelector?.('button[class*="_primary"]');
+    let accent = primary && typeof getComputedStyle === "function" ? parseNativeColor(getComputedStyle(primary).backgroundColor) : undefined;
+    if (accent === undefined && doc?.documentElement && typeof getComputedStyle === "function") {
+        const rootStyle = getComputedStyle(doc.documentElement);
+        accent = parseNativeColor(rootStyle.getPropertyValue("--dsh-ui-accent"))
+            ?? parseNativeColor(rootStyle.getPropertyValue("--fork-accent"));
+    }
+    return { dark, accent };
+}
+
 function createNativeComposer() {
     const editors = new Map();
     const positions = new WeakMap();
-    let port = null, active = null, serial = 0;
+    let port = null, active = null, serial = 0, bodyEditSupported = false;
 
     function arm(binding, on) {
         const root = binding.root;
@@ -53,9 +97,9 @@ function createNativeComposer() {
         else root.setAttribute("inputmode", binding.mode);
     }
 
-    function bind(input) {
+    function bind(input, sessionId) {
         if (typeof window === "undefined" || !window.DshTavernNative || !input?.editor?.registerRootListener) return;
-        const binding = { input };
+        const binding = { input, sessionId };
         const off = input.editor.registerRootListener(root => {
             if (binding.root) {
                 if (port) arm(binding, false);
@@ -102,29 +146,110 @@ function createNativeComposer() {
         const projection = input.draftEditor.projection;
         const text = projection.detectText;
         const last = positions.get(input);
-        const card = root.closest("[data-composer-card]");
-        const style = getComputedStyle(root);
-        const rgb = style.color.match(/\d+/g)?.map(Number);
-        const dark = rgb ? (rgb[0] + rgb[1] + rgb[2] > 390) : false;
-        const primary = card.querySelector('button[class*="_primary"][aria-busy]');
-        const color = primary && getComputedStyle(primary).backgroundColor.match(/^rgba?\((\d+),\s*(\d+),\s*(\d+)/);
-        const accent = color && Math.max(...color.slice(1)) - Math.min(...color.slice(1)) > 30
-            ? (+color[1] << 16) | (+color[2] << 8) | +color[3] : undefined;
+        const { dark, accent } = readNativeEditorTheme(root);
+        let quick = {};
+        try {
+            quick = globalThis.__dshTavernNativeQuickActions?.([binding.sessionId]) || {};
+        } catch (_) {}
+        const characters = nativeComposerQuickItems(quick.characters, 20);
+        const suggestions = nativeComposerQuickItems(quick.suggestions, 12);
+        const phrases = nativeComposerQuickItems(quick.phrases, 12);
         const request = ++serial;
         const message = {
-            type: "open", request, text, dark, accent, labels: nativeComposerLabels(projection),
+            type: "open", request, text, dark, accent, sendMotion: typeof tavernSendMotion !== "undefined" && tavernSendMotion.enabled(),
+            sendLayout: true, labels: nativeComposerLabels(projection),
+            characters, suggestions, phrases,
             caret: last?.rev === snapshot.draftRev ? last.caret : text.length,
             attachments: snapshot.attachmentIds.length > 0,
             hint: root.getAttribute("data-placeholder") || globalThis.__dshTavernT?.("playControls.614e8ccb") || "下一步行动",
             sendLabel: globalThis.__dshTavernT?.("storyDirectorClient.1214d633") || "发送"
         };
-        active = { binding, request, text, rev: snapshot.draftRev, root };
+        active = { binding, request, text, rev: snapshot.draftRev, root, dark };
         port.postMessage(JSON.stringify(message));
+    }
+
+    function supportsBodyEdit() {
+        return Boolean(port && bodyEditSupported);
+    }
+
+    function openBodyEdit(options) {
+        if (!port || !bodyEditSupported || !Array.isArray(options?.texts) || options.texts.length === 0) return null;
+        if (active) {
+            if (active.mode === "body-edit") {
+                const previous = active;
+                active = null;
+                try { port.postMessage(JSON.stringify({ type: "close" })); } catch (_) {}
+                previous.onCancel?.({ detached: false });
+            } else {
+                return null;
+            }
+        }
+        const { dark, accent } = readNativeEditorTheme(null);
+        let quick = {};
+        try {
+            quick = globalThis.__dshTavernNativeQuickActions?.([options.sessionId]) || {};
+        } catch (_) {}
+        const characters = nativeComposerQuickItems(quick.characters, 20);
+        const phrases = nativeComposerQuickItems(quick.phrases, 12);
+        const request = ++serial;
+        const session = {
+            mode: "body-edit",
+            request,
+            onSubmit: options.onSubmit,
+            onCancel: options.onCancel
+        };
+        active = session;
+        port.postMessage(JSON.stringify({
+            type: "open",
+            mode: "body-edit",
+            request,
+            tabMotion: typeof tavernSendMotion !== "undefined" && tavernSendMotion.enabled(),
+            title: options.title || "编辑正文",
+            subtitle: options.subtitle || "",
+            hasHtml: options.hasHtml === true,
+            htmlHint: options.htmlHint || "HTML 内容保持原样",
+            texts: options.texts.map(item => String(item ?? "")),
+            dark,
+            accent,
+            characters,
+            phrases,
+            hint: options.hint || "输入内容…",
+            saveLabel: options.saveLabel || "保存",
+            savingLabel: options.savingLabel || "保存中…",
+            cancelLabel: options.cancelLabel || "取消"
+        }));
+        return {
+            request,
+            notifySaved() {
+                if (active !== session || !port) return;
+                active = null;
+                port.postMessage(JSON.stringify({ type: "editSaved", request }));
+            },
+            notifyError(message) {
+                if (active !== session || !port) return;
+                port.postMessage(JSON.stringify({ type: "editError", request, message: String(message || "保存失败") }));
+            },
+            close() {
+                if (active !== session) return;
+                active = null;
+                try { port?.postMessage(JSON.stringify({ type: "close" })); } catch (_) {}
+            }
+        };
     }
 
     function receive(result) {
         if (!active || active.request !== result.request) return;
-        const { binding, text, rev, root } = active;
+        if (active.mode === "body-edit") {
+            const current = active;
+            if (result.type === "submit") {
+                current.onSubmit?.(Array.isArray(result.texts) ? result.texts : []);
+            } else if (result.type === "cancel") {
+                active = null;
+                current.onCancel?.({ detached: false });
+            }
+            return;
+        }
+        const { binding, text, rev, root, dark } = active;
         active = null;
         if (result.type !== "result") return;
         const { input } = binding;
@@ -147,7 +272,15 @@ function createNativeComposer() {
             if (editors.get(root) !== binding || !root.isConnected || active ||
                 input.state.getSnapshot().draftRev !== updated.draftRev) return;
             const button = root.closest("[data-composer-card]")?.querySelector('button[class*="_primary"][aria-busy="false"]');
-            if (button && !button.disabled && !button.querySelector("svg rect")) button.click();
+            if (button && !button.disabled && !button.querySelector("svg rect")) {
+                if (result.origin && typeof tavernSendMotion !== "undefined") {
+                    // Older shells use these fixed FloatingComposer colors and
+                    // only return the field bounds. New shells report the fill.
+                    const surface = result.origin.surface ?? (dark ? 0x182523 : 0xfffdf9);
+                    try { tavernSendMotion.arm(binding.sessionId, input, "native", { ...result.origin, surface }); } catch (_) {}
+                }
+                button.click();
+            }
             else input.notify("info", "暂时无法发送，已保留草稿。");
         });
     }
@@ -157,10 +290,13 @@ function createNativeComposer() {
         const doc = view.document;
         let channel;
         function detach() {
+            const pending = active;
             if (port) for (const binding of editors.values()) arm(binding, false);
             port = active = null;
+            bodyEditSupported = false;
             channel?.close();
             channel = null;
+            if (pending?.mode === "body-edit") pending.onCancel?.({ detached: true });
         }
         function connect(event) {
             if (!event.isTrusted || event.source !== null || event.data !== "dsh-native-composer-v1" || event.ports.length !== 1) return;
@@ -171,6 +307,7 @@ function createNativeComposer() {
                 const data = JSON.parse(message.data);
                 if (data.type === "attached") {
                     port = next;
+                    bodyEditSupported = data.bodyEdit === true;
                     for (const binding of editors.values()) arm(binding, true);
                 } else if (data.type === "off") detach();
                 else receive(data);
@@ -190,7 +327,7 @@ function createNativeComposer() {
             detach();
         };
     }
-    return { install, bind };
+    return { install, bind, supportsBodyEdit, openBodyEdit };
 }
 
 const tavernNativeComposer = createNativeComposer();

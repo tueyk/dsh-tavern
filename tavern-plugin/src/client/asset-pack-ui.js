@@ -157,6 +157,11 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
   const KIND_TAB_LABELS = {skins:(globalThis.__dshTavernT?.("assetPackUi.cd5778ae") ?? "皮肤")};
   const clone = value => JSON.parse(JSON.stringify(value));
   const errorText = (error, fallback) => playerErrorText(error, {fallback});
+  function targetSaveError(target, message) {
+    if (!target) return message;
+    const detail = target + ' · ' + message;
+    return globalThis.__dshTavernT?.('common.1a1cb2ff', { p0: detail }) ?? '保存失败：' + detail;
+  }
   // no grey helper text (panel-ui-design.md §一.5). Help is the one place explanations live: a small
   // 「?」 button whose tooltip shows on hover / keyboard focus and toggles on click or tap; Esc or an outside tap closes.
   // In the client the shared HelpTip is injected (viewport-placed popover, same look as the settings pages);
@@ -520,14 +525,10 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
     return partial?full:need;
   }
   const packCount=(pack,kind)=>pack?.counts?(kind?pack.counts[kind]||0:Object.values(pack.counts).reduce((sum,n)=>sum+n,0)):kind?kindCount(pack?.manifest,kind):totalCount(pack?.manifest);
-  const kindCounts=manifest=>KIND_ORDER.map(key=>({key,label:kinds[key],count:kindCount(manifest,key)})).filter(c=>c.count);
   // The library's entry search (name, note, tag, text, a figure's aliases, an entry's trigger words); 设置向导 › 挑选素材 reuses it.
   const entryMatches=(a,kind,needle)=>!needle||[a.name,a.directorNote,...(a.kind==='sfx'?[audioCategories[a.category]]:assetTags.paths(a.category)),a.text,...(kind==='figures'?[]:a.recall?.keywords||[]),...(a.aliases||[])].some(v=>String(v||'').toLowerCase().includes(needle));
   const packItems=orderedPackItems;
   const figureAvatar=(figure,sprites)=>selectFigureAvatar(figure,sprites);
-  // First outfit with a sprite: its default state's standing image (layered `stage.src` or static `src`), resolved to a pack hash.
-  const figureStanding=(figure,sprites)=>{for(const outfit of figure?.outfits||[]){const manifest=outfit.sprite&&sprites?.[outfit.sprite.manifestKey],state=emotionState(outfit,manifest,outfit.defaultEmotion || figure.emotions?.[0]?.id || 'calm'),path=state?.stage?.src||state?.src,hash=path&&outfit.sprite.assets?.[path];if(hash)return hash;}return null;};
-  const packCover=pack=>{const background=pack.manifest.assets.find(a=>a.kind==='backgrounds'&&a.enabled&&entryContent(a).media);return background?{hash:entryContent(background).media}:Object.values(pack.figures||{}).map(figure=>figureAvatar(figure,pack.sprites)).find(Boolean);};
   // Leases media only once the thumbnail scrolls near view; a pack can hold hundreds of backgrounds.
   // A revoked lease (pack written meanwhile) gets one fresh lease before the tile reports failure.
   // No placeholder → image flash: while an image is on its way the box stays empty at its reserved size (no letter);
@@ -540,13 +541,6 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
   function thumbUrl({packId,hash,size=256}) { return '/api/dsh-asset-library/v2/thumbnail?v=2&packId='+encodeURIComponent(packId)+'&hash='+encodeURIComponent(hash)+(size===256?'':'&size='+size); }
   const THUMB_SIZES=[256,512,1024],screenDpr=()=>globalThis.devicePixelRatio||1;
   const thumbTier=px=>THUMB_SIZES.find(size=>size>=px)||null;
-  async function thumbManifest(packId) {
-    const response=await fetch('/api/dsh-asset-library/v2/thumbnails?packId='+encodeURIComponent(packId));
-    if(!response.ok)throw new Error('Thumbnail manifest unavailable');
-    return new Set((await response.json()).hashes);
-  }
-  // The host warms installed packs even when no asset browser is mounted.
-  function thumbWarmup(binding,pack) { return ()=>{}; }
   function Thumb({binding,packId,hash,crop,label,className='ap-thumb',style}) {
     const key=packId+'\n'+hash,cached=peekMedia(binding,packId,hash);
     const [visible,setVisible]=React.useState(typeof IntersectionObserver==='undefined'||!!cached),[lease,setLease]=React.useState(null),[failed,setFailed]=React.useState(false),[attempt,setAttempt]=React.useState(0);
@@ -595,7 +589,7 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
     plus:'M8 3v10M3 8h10',upload:'M8 10.5V3M5 6l3-3 3 3M3 10.5v2.5h10v-2.5',crop:'M4.5 1.5v10h10M1.5 4.5h10v10',ruler:'M2 10.5 10.5 2l3.5 3.5L5.5 14zM5.2 8.3l1.3 1.3M7.2 6.3l1.9 1.9M9.2 4.3l1.3 1.3',
     // 查看大图 and 调整后重试… in the 差分 tile menus and the 生图 records.
     eye:'M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8zM8 10a2 2 0 1 0 0-4 2 2 0 0 0 0 4z',sliders:'M2.5 4.5h6M11.5 4.5h2M2.5 11.5h2M7.5 11.5h6M10 3v3M6 10v3',
-    openExternal:'M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3',edit:'M10.6 2.9a1.4 1.4 0 0 1 2 2L5.5 12 2.8 12.7l.7-2.7zM9.4 4.1l2 2',reset:INLINE_GLYPHS.reset,warning:'M8 2.5 14 13H2zM8 6.5v3M8 11.4v.1',
+    openExternal:'M9.5 2.5h4v4M13.5 2.5 7.5 8.5M12 9.5v3a1 1 0 0 1-1 1H3.5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h3',edit:INLINE_GLYPHS.edit,reset:INLINE_GLYPHS.reset,warning:'M8 2.5 14 13H2zM8 6.5v3M8 11.4v.1',
     // Character modal v2 (panel-ui-design.md §六之三): row icons and the figure tool group.
     swap:'M3 5.5h9.5M10 3l2.5 2.5L10 8M13 10.5H3.5M6 8l-2.5 2.5L6 13',avatarUpload:'M6.5 7a2.25 2.25 0 1 0 0-4.5 2.25 2.25 0 0 0 0 4.5zM2.5 13.5c.5-2.4 2-3.8 4-3.8.9 0 1.7.3 2.4.8M12.5 14V9.5M10.5 11.5l2-2 2 2',
     play:'M5.5 3.5v9l7-4.5z',mic:'M8 2.5a2 2 0 0 1 2 2V8a2 2 0 0 1-4 0V4.5a2 2 0 0 1 2-2zM4.5 7.5a3.5 3.5 0 0 0 7 0M8 11v2.5M6 13.5h4',
@@ -1669,7 +1663,7 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
   // 新建条目: 「…」 lists the kinds that can be made (the open tab's kind first); the list's own 「＋ 新建<种类>」 row stays the
   // one-press way for the open kind. The menu floats, so on a phone it opens upwards or scrolls instead of being cut off.
   function PackKindNav({present,current,onSwitch,onNew,newBusy=false}) {
-    const ref=React.useRef(null),refocus=React.useRef(false),[box,setBox]=React.useState(null),label=k=>kinds[k];
+    const ref=React.useRef(null),tabsLineRef=React.useRef(null),refocus=React.useRef(false),[box,setBox]=React.useState(null),label=k=>kinds[k];
     (React.useLayoutEffect||React.useEffect)(()=>{const el=ref.current;if(!el||typeof ResizeObserver==='undefined')return;
       const measure=()=>{const widths={};for(const t of el.querySelectorAll('[role=tab][data-kind]'))widths[t.dataset.kind]=t.offsetWidth;
         const next={avail:el.clientWidth-(el.querySelector('.ap-kind-more-anchor')?.offsetWidth||40),widths};setBox(b=>JSON.stringify(b)===JSON.stringify(next)?b:next);};
@@ -1678,12 +1672,13 @@ function createAssetPackUI(React, {DecisionModelField, VoicePicker, AvatarImage,
     const go=k=>{refocus.current=true;onSwitch(k);};
     const keys=e=>{const i=present.indexOf(current),n=present.length,step={ArrowRight:1,ArrowLeft:-1,Home:-i,End:n-1-i}[e.key];if(step===undefined)return;e.preventDefault();go(present[(i+step+n)%n]);};
     const shown=fitKinds(present,current,box),hidden=present.filter(k=>!shown.includes(k));
+    const sliding=useSlidingIndicator(tabsLineRef,current,{variant:'underline',selector:'button[aria-selected="true"]:not([data-overflow])',deps:[shown.join(',')]});
     const makeable=onNew?[...NEW_KINDS.filter(k=>k===current),...NEW_KINDS.filter(k=>k!==current)]:[];
     // (新建条目) the strip shows from one kind on. An empty pack has none (its page is the kinds).
     if(!present.length)return null;
     const menuLabel=globalThis.__dshTavernT?.("assetPackUi.e7621462")??'分类与新建';
     return h('div',{ref,className:'ap-pack-kinds'},
-      h('div',{role:'tablist','aria-label':(globalThis.__dshTavernT?.("assetPackUi.c7d30a46") ?? "素材分类"),className:'ap-kind-tabs-line',onKeyDown:keys},present.map(k=>h('button',{key:k,type:'button',role:'tab','data-kind':k,
+      h('div',{ref:tabsLineRef,role:'tablist','aria-label':(globalThis.__dshTavernT?.("assetPackUi.c7d30a46") ?? "素材分类"),className:'ap-kind-tabs-line',onKeyDown:keys},sliding.element,present.map(k=>h('button',{key:k,type:'button',role:'tab','data-kind':k,
         'data-overflow':hidden.includes(k)||undefined,'aria-selected':k===current,tabIndex:k===current?0:-1,'aria-label':label(k),onClick:()=>onSwitch(k)},h('span',null,kinds[k])))),
       (hidden.length>0||makeable.length>0)&&h(Popover,{label:menuLabel,className:'ap-kind-more-anchor',float:true,limit:420,
         trigger:({toggle,open})=>h(IconButton,{icon:'more',label:menuLabel,className:'ap-icon-button ap-kind-more','aria-haspopup':'menu','aria-expanded':open,onClick:toggle}),

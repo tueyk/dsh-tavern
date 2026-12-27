@@ -3,13 +3,19 @@ import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { syncBuiltinESMExports } from 'node:module'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, realpathSync, existsSync, readdirSync, rmSync, cpSync, symlinkSync, unlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, realpathSync, existsSync, readdirSync, rmSync, copyFileSync, cpSync, symlinkSync, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { promisify } from 'node:util'
 import { removeTreeSync } from '../bin/portable-fs.mjs'
+import { startService } from '../bin/service-lifecycle.mjs'
+import { DESKTOP_EXIT_WAIT_MS } from '../tavern-plugin/packages/dsh-tavern/lib/processes.mjs'
 import { switchProfile, renameWithRetry, readLastResult, scheduleSwitch, waitForExit } from '../tavern-plugin/packages/dsh-tavern/lib/helper.mjs'
-import { listBackups, validateTarget, listProfiles } from '../tavern-plugin/packages/dsh-tavern/lib/state.mjs'
+import { listBackups, validateTarget, validateSwitchBackup, statusPayload, listProfiles } from '../tavern-plugin/packages/dsh-tavern/lib/state.mjs'
 import { runSwitchJob } from '../tavern-plugin/packages/dsh-tavern/lib/worker.mjs'
+import { validateInstallationRequest } from '../tavern-plugin/packages/dsh-tavern/lib/installation.mjs'
+import { apply } from '../tavern-plugin/packages/dsh-tavern/index.js'
 
 function fixture(t) {
   const home = mkdtempSync(join(tmpdir(), 'pb-retry-'))
@@ -21,7 +27,9 @@ function fixture(t) {
     writeFileSync(join(profilesRoot, name, 'save'), `${name} bytes`)
   }
   const stateDir = join(home, 'profile-bridge')
-  cpSync(new URL('../tavern-plugin/packages/dsh-tavern/', import.meta.url), join(profilesRoot, 'tavern/node_modules/dsh-tavern'), { recursive: true })
+  for (const name of ['desktop', 'tavern']) {
+    cpSync(new URL('../tavern-plugin/packages/dsh-tavern/', import.meta.url), join(profilesRoot, name, 'node_modules/dsh-tavern'), { recursive: true })
+  }
   mkdirSync(stateDir)
   return { mode: 'link', profilesRoot, liveDir: join(profilesRoot, 'desktop'), targetDir: join(profilesRoot, 'tavern'), stateDir, stamp: 'test', pids: [], relaunch: 'fake-desktop' }
 }
@@ -37,6 +45,183 @@ function job(request) {
   writeFileSync(path, JSON.stringify(request))
   return path
 }
+
+function putJson(file, value) {
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, JSON.stringify(value))
+}
+
+function launcherStorageFixture(t, host = 'desktop') {
+  const request = fixture(t)
+  const home = dirname(request.profilesRoot)
+  const mac = process.platform === 'darwin'
+  const resources = mac ? join(home, 'Harness.app/Contents/Resources') : join(home, 'Harness/resources')
+  const executable = mac ? join(home, 'Harness.app/Contents/MacOS/Harness') : join(home, 'Harness/Harness.exe')
+  const app = join(resources, 'app')
+  const kernel = host === 'next' ? app : join(app, 'dsh')
+  putJson(join(app, 'package.json'), { name: host === 'next' ? 'dsh-desktop-next' : '@deepseek-ai/dsh-desktop' })
+  putJson(join(kernel, 'node_modules/@deepseek-ai/dsh-app-boot/package.json'), { name: '@deepseek-ai/dsh-app-boot', version: '0.3.0-rc.4' })
+  return {
+    request: { ...request, host, home, relaunch: executable },
+    paths: { host, home, profilesDir: request.profilesRoot, activeDir: request.liveDir, activeName: 'desktop' },
+    executable,
+    writeStorage: (version, profile = 'tavern') => putJson(join(home, 'profile-data', profile, 'storages/workspace.json'), { unit: { version } }),
+  }
+}
+
+test('desktop rejects v3 from the default/manual target and rechecks after the GUI exits', async t => {
+  const { request, paths, executable, writeStorage } = launcherStorageFixture(t)
+  writeStorage(3)
+  assert.throws(() => validateTarget(paths, 'tavern', executable), { code: 'STORAGE_V3_DOWNGRADE_BLOCKED' })
+  const callbacks = []
+  const blocked = await runSwitchJob(job(request), {
+    wait: async () => { callbacks.push('wait') },
+    relaunch: () => { callbacks.push('relaunch') },
+  })
+  assert.equal(blocked, 1)
+  assert.deepEqual(callbacks, [])
+  assert.equal(readLastResult(request.stateDir).code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  assert.equal(readFileSync(join(request.liveDir, 'save'), 'utf8'), 'desktop bytes')
+
+  writeStorage(2)
+  assert.equal(validateTarget(paths, 'tavern', executable).name, 'tavern')
+  assert.equal(await runSwitchJob(job(request), {
+    wait: async () => { writeStorage(3) },
+    relaunch: () => { callbacks.push('relaunch') },
+  }), 1)
+  assert.deepEqual(callbacks, [])
+  assert.equal(readFileSync(join(request.liveDir, 'save'), 'utf8'), 'desktop bytes')
+
+  writeStorage(2)
+  assert.equal(await runSwitchJob(job(request), {
+    wait: async () => {},
+    relaunch: () => { callbacks.push('relaunch') },
+  }), 0)
+  assert.equal(realpathSync(request.liveDir), realpathSync(request.targetDir))
+  assert.deepEqual(callbacks, ['relaunch'])
+})
+
+test('NEXT managed install checks the runtime and storage before scheduling a restart', async t => {
+  const { request, writeStorage } = launcherStorageFixture(t, 'next')
+  writeStorage(3)
+  const calls = []
+  assert.equal(await runSwitchJob(job({ ...request, mode: 'install' }), {
+    wait: async () => { calls.push('wait') },
+    perform: async () => { calls.push('install') },
+    relaunch: () => { calls.push('relaunch') },
+  }), 1)
+  assert.equal(readLastResult(request.stateDir).code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  assert.deepEqual(calls, [])
+})
+
+test('desktop revalidates the published Profile immediately before the relaunch callback', async t => {
+  const { request, writeStorage } = launcherStorageFixture(t)
+  writeStorage(2)
+  let launched = false
+  assert.equal(await runSwitchJob(job(request), {
+    wait: async () => {},
+    perform: async request => {
+      const result = await switchProfile(request)
+      writeStorage(3)
+      return result
+    },
+    relaunch: () => { launched = true },
+  }), 1)
+  assert.equal(realpathSync(request.liveDir), realpathSync(request.targetDir))
+  assert.equal(launched, false)
+  assert.equal(readLastResult(request.stateDir).code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+})
+
+test('openOriginal checks the effective desktop Profile before launching or focusing the app', async t => {
+  const { request, executable, writeStorage } = launcherStorageFixture(t)
+  putJson(executable, {})
+  t.mock.property(process, 'env', { ...process.env, DSH_HOME: request.home, DSH_DESKTOP_NODE_EXECUTABLE: executable })
+  if (typeof process.send === 'function') t.mock.property(process, 'send', undefined)
+  let handle
+  apply({
+    connection: { rpc: { handle: (_channel, handler) => { handle = handler } } },
+    effect() {},
+  })
+  let launches = 0
+  t.mock.method(childProcess, 'spawn', () => {
+    launches++
+    const child = Object.assign(new EventEmitter(), { unref() {} })
+    queueMicrotask(() => child.emit('spawn'))
+    return child
+  })
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  writeStorage(3, 'desktop')
+  assert.equal((await handle('openOriginal')).error.code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  writeStorage(2, 'desktop')
+  await switchProfile(request)
+  writeStorage(3)
+  assert.equal((await handle('openOriginal')).error.code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  const relocated = join(request.home, 'relocated/profile')
+  mkdirSync(dirname(relocated))
+  renameSync(request.targetDir, relocated)
+  unlinkSync(request.liveDir)
+  for (const entry of [request.liveDir, request.targetDir]) {
+    symlinkSync(relocated, entry, process.platform === 'win32' ? 'junction' : 'dir')
+  }
+  assert.equal((await handle('openOriginal')).error.code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  assert.equal(launches, 0)
+  writeStorage(2)
+  assert.deepEqual(await handle('openOriginal'), { ok: true, value: { opened: true } })
+  assert.equal(launches, 1)
+})
+
+for (const [host, linked, initialVersion, exitVersion] of [
+  ['desktop', true, 2, 3], ['desktop', false, 3, 3], ['next', false, 2, 3],
+  ['desktop', true, 2, 2], ['next', false, 2, 2],
+]) test(`uninstall preserves both storage roots and fences original activation (${host}, linked=${linked}, v${exitVersion})`, async t => {
+  const { request, paths, writeStorage } = launcherStorageFixture(t, host)
+  const app = join(request.home, 'apps/dsh-tavern')
+  putJson(join(app, 'package.json'), { name: 'dsh-profile-tavern' })
+  putJson(join(app, '.dsh-tavern-local.json'), { host, dshHome: request.home })
+  putJson(join(request.home, 'logs/tavern-installation.json'), { host, dshHome: request.home, sourceRoot: app })
+  putJson(join(request.liveDir, 'package.json'), { name: 'dsh-profile-desktop', dsh: { profile: { bundles: [] } } })
+  putJson(join(request.targetDir, 'package.json'), { name: 'dsh-profile-tavern', dsh: { profile: { bundles: ['dsh-tavern'] } } })
+  const worker = join(request.home, 'worker')
+  cpSync(new URL('../tavern-plugin/packages/dsh-tavern/lib', import.meta.url), worker, { recursive: true })
+  copyFileSync(new URL('../bin/installation-state.cjs', import.meta.url), join(worker, 'installation-state.cjs'))
+  const { runSwitchJob: detached } = await import(pathToFileURL(join(worker, 'worker.mjs')).href)
+  // Replace only native process inventory, the wait callback and GUI spawn.
+  const inventory = process.platform === 'win32'
+    ? '{"rows":[{"pid":42,"name":"fixture-idle.exe"}]}'
+    : '42 /usr/bin/fixture-idle\n'
+  const fakeInventory = () => assert.fail('use the promisified process inventory')
+  fakeInventory[promisify.custom] = async () => ({ stdout: inventory, stderr: '' })
+  t.mock.property(childProcess, 'execFile', fakeInventory)
+  syncBuiltinESMExports()
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports() })
+  const selection = join(request.home, 'desktop-next.json')
+  if (host === 'next') putJson(selection, { version: 1, active: 'tavern' })
+  if (linked) await switchProfile(request)
+  writeStorage(2)
+  writeStorage(initialVersion, 'desktop')
+  const activation = validateInstallationRequest({
+    ...paths, activeDir: host === 'next' ? request.targetDir : request.liveDir, stateDir: request.stateDir,
+  }, 'uninstall', { confirmed: true })
+  let launches = 0
+  const blocked = linked && exitVersion === 3
+  const code = await detached(job({ ...request, ...activation }), {
+    wait: async () => { writeStorage(exitVersion, 'desktop') },
+    relaunch: () => { launches++ },
+  })
+  const status = readLastResult(request.stateDir)
+  assert.equal(code, blocked ? 1 : 0, JSON.stringify(status))
+  assert.equal(launches, exitVersion === 2 ? 1 : 0)
+  assert.equal(existsSync(app), blocked)
+  assert.equal(existsSync(request.targetDir), blocked)
+  assert.equal(readFileSync(join(request.liveDir, 'save'), 'utf8'), blocked ? 'tavern bytes' : 'desktop bytes')
+  assert.equal(readFileSync(join(request.home, 'profile-data/tavern/storages/workspace.json'), 'utf8'), '{"unit":{"version":2}}')
+  assert.deepEqual(JSON.parse(readFileSync(join(request.home, 'profile-data/desktop/storages/workspace.json'), 'utf8')), { unit: { version: exitVersion } })
+  assert.equal(status.status, blocked ? 'failed' : 'succeeded')
+  if (blocked) assert.equal(status.code, 'STORAGE_V3_DOWNGRADE_BLOCKED')
+  if (exitVersion === 3) assert.match(blocked ? status.message : status.warning, /兼容/)
+  if (host === 'next') assert.equal(JSON.parse(readFileSync(selection, 'utf8')).active, exitVersion === 2 ? 'desktop' : 'tavern')
+})
 
 test('Windows sharing retries are bounded; permanent and non-Windows errors are not retried', async () => {
   for (const code of ['EBUSY', 'EPERM', 'EACCES']) {
@@ -282,7 +467,8 @@ test('a declared link cannot substitute for installed launcher files before or a
   })
   assert.equal(result, 1)
   assert.equal(readFileSync(join(r.liveDir, 'save'), 'utf8'), 'desktop bytes')
-  for (const file of ['lib/worker.mjs', 'client.js', 'package.json']) {
+  for (const file of ['lib/worker.mjs', 'lib/startup-profile.mjs', 'lib/trusted-home.mjs', 'lib/proxy-environment.mjs',
+    'assets/achievement-art.css', 'assets/achievement-badges.webp', 'client.js', 'package.json']) {
     const path = join(pkg, file)
     rmSync(path, { force: true })
     assert.throws(() => validateTarget(paths, 'tavern'), { code: 'no-bridge' })
@@ -290,6 +476,215 @@ test('a declared link cannot substitute for installed launcher files before or a
     cpSync(new URL('../tavern-plugin/packages/dsh-tavern/' + file, import.meta.url), path)
     assert.equal(validateTarget(paths, 'tavern').name, 'tavern')
   }
+})
+
+test('NEXT 在原生切换前重查目标插件文件和独立服务', async t => {
+  const { request, paths } = launcherStorageFixture(t, 'next')
+  const profile = { home: request.home, dir: request.liveDir, name: 'desktop' }
+  let handle
+  apply({
+    get: key => ({ profileContext: profile, desktopProfiles: { current: profile } })[key],
+    connection: { rpc: { handle: (_channel, handler) => { handle = handler } } },
+    effect() {},
+  })
+  const check = () => handle('check-next-switch', { target: 'tavern' })
+  const dir = join(request.targetDir, 'node_modules', 'dsh-tavern-plugin')
+  putJson(join(request.targetDir, 'package.json'), { name: 'dsh-profile-tavern',
+    dsh: { profile: { bundles: ['dsh-tavern', 'dsh-tavern-plugin'] } } })
+  putJson(join(dir, 'package.json'), { name: 'dsh-tavern-plugin' })
+  for (const name of ['lib/index.js', 'lib/client.js', 'cordis.patch.yml']) putJson(join(dir, name), {})
+  const ok = await check()
+  assert.equal(ok.ok, true)
+  assert.match(ok.value.token, /^[0-9a-f-]{36}$/)
+  assert.equal((await handle('release-next-switch', { token: ok.value.token })).value.released, true)
+  const pidFile = join(request.home, 'logs', 'tavern.pid.json')
+  putJson(pidFile, { pid: process.pid })
+  assert.equal((await check()).error.code, 'standalone-busy')
+  assert.equal(existsSync(join(request.stateDir, 'pending')), false)
+  unlinkSync(pidFile)
+  unlinkSync(join(dir, 'lib/client.js'))
+  assert.equal((await check()).error.code, 'no-bridge')
+  assert.equal(existsSync(join(request.stateDir, 'pending')), false)
+  assert.equal(listProfiles(paths).find(p => p.name === 'tavern').hasBridge, false)
+})
+
+test('NEXT 原生切换与 startService 双向互斥，支持显式释放、死进程与 TTL 过期回收', async t => {
+  const { request } = launcherStorageFixture(t, 'next')
+  const profile = { home: request.home, dir: request.liveDir, name: 'desktop' }
+  let handle
+  apply({
+    get: key => ({ profileContext: profile, desktopProfiles: { current: profile } })[key],
+    connection: { rpc: { handle: (_channel, handler) => { handle = handler } } },
+    effect() {},
+  })
+  const dir = join(request.targetDir, 'node_modules', 'dsh-tavern-plugin')
+  putJson(join(request.targetDir, 'package.json'), { name: 'dsh-profile-tavern',
+    dsh: { profile: { bundles: ['dsh-tavern', 'dsh-tavern-plugin'] } } })
+  putJson(join(dir, 'package.json'), { name: 'dsh-tavern-plugin' })
+  for (const name of ['lib/index.js', 'lib/client.js', 'cordis.patch.yml']) putJson(join(dir, name), {})
+  const pending = join(request.stateDir, 'pending')
+  const pidFile = join(request.home, 'logs', 'tavern.pid.json')
+
+  // 1. startService 持有 standalone-start 锁（尚未写出 tavern.pid.json）-> check-next-switch（tavern/desktop）都报 busy。
+  let enteredStart
+  let allowStartFinish
+  const startReady = new Promise(resolve => { enteredStart = resolve })
+  const releaseStart = new Promise(resolve => { allowStartFinish = resolve })
+  const startTask = startService({
+    host: 'desktop',
+    root: request.home,
+    profileDir: request.targetDir,
+    startProfile: async ({ onLockReleasable }) => {
+      enteredStart()
+      await releaseStart
+      putJson(pidFile, { pid: process.pid })
+      await onLockReleasable()
+      return { started: true }
+    },
+  })
+  await startReady
+  for (const target of ['tavern', 'desktop']) {
+    const blocked = await handle('check-next-switch', { target })
+    assert.equal(blocked.ok, false)
+    assert.equal(blocked.error.code, 'busy')
+    assert.match(blocked.error.message, /独立酒馆服务正在启动/)
+  }
+  allowStartFinish()
+  assert.deepEqual(await startTask, { started: true })
+  const afterPid = await handle('check-next-switch', { target: 'tavern' })
+  assert.equal(afterPid.ok, false)
+  assert.equal(afterPid.error.code, 'standalone-busy')
+  assert.equal(existsSync(pending), false)
+  unlinkSync(pidFile)
+
+  // 2. check-next-switch 持有 next-switch 锁 -> startService 立即报 busy，不启动且不写 tavern.pid.json。
+  const acquired = await handle('check-next-switch', { target: 'tavern' })
+  assert.equal(acquired.ok, true)
+  const token = acquired.value.token
+  assert.match(token, /^[0-9a-f-]{36}$/)
+  assert.equal((await handle('start-next-switch', { token })).value.started, true)
+  assert.equal((await handle('start-next-switch', { token })).error.code, 'switch-expired')
+  unlinkSync(join(dir, 'lib/client.js'))
+  assert.equal((await handle('check-next-switch', { target: 'tavern' })).error.code, 'busy')
+  putJson(join(dir, 'lib/client.js'), {})
+  await assert.rejects(
+    startService({
+      host: 'desktop',
+      root: request.home,
+      profileDir: request.targetDir,
+      startProfile: async () => assert.fail('must not start while NEXT is switching'),
+    }),
+    error => error.code === 'busy' && /NEXT 正在切换配置/.test(error.message),
+  )
+  assert.equal(existsSync(pidFile), false)
+
+  // 3. release-next-switch 错误 token 不会释放；正确 token 可释放。
+  const wrongRelease = await handle('release-next-switch', { token: '00000000-0000-0000-0000-000000000000' })
+  assert.deepEqual(wrongRelease, { ok: true, value: { released: false } })
+  assert.equal(existsSync(pending), true)
+  const rightRelease = await handle('release-next-switch', { token })
+  assert.deepEqual(rightRelease, { ok: true, value: { released: true } })
+  assert.equal(existsSync(pending), false)
+
+  // 4. 宿主 PID 已退出或 next-switch 锁超过 TTL 时，startService 可自动回收并成功启动。
+  const deadAcquired = await handle('check-next-switch', { target: 'tavern' })
+  assert.equal(deadAcquired.ok, true)
+  const acceptedToken = deadAcquired.value.token
+  assert.equal((await handle('start-next-switch', { token: acceptedToken })).value.started, true)
+  const workerFile = join(pending, 'worker.json')
+  const worker = JSON.parse(readFileSync(workerFile, 'utf8'))
+  putJson(workerFile, { ...worker, startedAt: Date.now() - DESKTOP_EXIT_WAIT_MS - 1000 })
+  // The native command wrote the Profile before returning and is still shutting down.
+  putJson(join(request.home, 'desktop-next.json'), { version: 1, active: 'tavern' })
+  assert.equal((await handle('release-next-switch', { token: acceptedToken })).value.released, false)
+  await assert.rejects(startService({
+    host: 'desktop', root: request.home, profileDir: request.targetDir,
+    alive: pid => pid === worker.guiPid,
+    startProfile: async () => assert.fail('NEXT GUI is still running'),
+  }), { code: 'busy' })
+  assert.deepEqual(await startService({
+    host: 'desktop',
+    root: request.home,
+    profileDir: request.targetDir,
+    alive: () => false,
+    startProfile: async () => ({ reclaimed: 'dead-pid' }),
+  }), { reclaimed: 'dead-pid' })
+  assert.equal(existsSync(pending), false)
+
+  const expiredAcquired = await handle('check-next-switch', { target: 'tavern' })
+  assert.equal(expiredAcquired.ok, true)
+  putJson(join(pending, 'worker.json'), {
+    pid: process.pid,
+    startedAt: Date.now() - DESKTOP_EXIT_WAIT_MS - 1000,
+    mode: 'next-switch',
+    phase: 'reserved',
+    target: 'tavern',
+    token: expiredAcquired.value.token,
+  })
+  assert.equal((await handle('start-next-switch', { token: expiredAcquired.value.token })).error.code, 'switch-expired')
+  assert.deepEqual(await startService({
+    host: 'desktop',
+    root: request.home,
+    profileDir: request.targetDir,
+    alive: () => true,
+    startProfile: async () => ({ reclaimed: 'ttl-expired' }),
+  }), { reclaimed: 'ttl-expired' })
+  assert.equal(existsSync(pending), false)
+  const newest = await handle('check-next-switch', { target: 'tavern' })
+  assert.equal(newest.ok, true)
+  for (const oldToken of [token, acceptedToken, expiredAcquired.value.token]) {
+    assert.equal((await handle('release-next-switch', { token: oldToken })).value.released, false)
+    assert.equal((await handle('start-next-switch', { token: oldToken })).error.code, 'switch-expired')
+  }
+  assert.equal((await handle('release-next-switch', { token: newest.value.token })).value.released, true)
+})
+
+test('启动器破损的原版备份在退出前被拦截，等待期间损坏也不会覆盖当前入口', async t => {
+  const { request, paths } = launcherStorageFixture(t)
+  paths.stateDir = request.stateDir
+  const { backup } = await switchProfile(request)
+  assert.equal(validateSwitchBackup(paths), backup)
+  const entry = join(backup, 'node_modules/dsh-tavern/index.js')
+  const calls = []
+  const code = await runSwitchJob(job({ ...request, mode: 'unlink', stamp: 'restore' }), {
+    wait: async () => unlinkSync(entry),
+    relaunch: () => { calls.push(realpathSync(request.liveDir)) },
+  })
+  assert.equal(code, 1)
+  assert.equal(readLastResult(request.stateDir).code, 'no-bridge')
+  assert.deepEqual(calls, [realpathSync(request.targetDir)])
+  assert.equal(readFileSync(join(backup, 'save'), 'utf8'), 'desktop bytes')
+  assert.throws(() => validateSwitchBackup(paths), { code: 'no-bridge' })
+  assert.match(statusPayload(paths).backupError, /原版备份中的酒馆启动器/)
+})
+
+test('等待退出期间更换备份登记不会还原到其他历史配置', async t => {
+  const { request } = launcherStorageFixture(t)
+  const { backup } = await switchProfile(request)
+  const other = 'desktop.fresh-older'
+  cpSync(backup, join(request.profilesRoot, other), { recursive: true })
+  const code = await runSwitchJob(job({ ...request, mode: 'unlink', stamp: 'restore', backupDir: backup }), {
+    wait: async () => putJson(join(request.stateDir, 'desktop-backup.json'), { name: other }),
+    relaunch: () => {},
+  })
+  assert.equal(code, 1)
+  assert.match(readLastResult(request.stateDir).message, /备份已变化/)
+  assert.equal(realpathSync(request.liveDir), realpathSync(request.targetDir))
+  assert.ok(existsSync(backup))
+})
+
+test('独立服务在等待退出时启动会阻止切入，保留原版和服务记录', async t => {
+  const { request } = launcherStorageFixture(t)
+  const file = join(request.home, 'logs', 'tavern.pid.json')
+  const code = await runSwitchJob(job(request), {
+    wait: async () => putJson(file, { pid: process.pid }),
+    relaunch: () => { assert.equal(readFileSync(join(request.liveDir, 'save'), 'utf8'), 'desktop bytes') },
+  })
+  assert.equal(code, 1)
+  assert.equal(readLastResult(request.stateDir).code, 'standalone-busy')
+  assert.equal(readFileSync(join(request.liveDir, 'save'), 'utf8'), 'desktop bytes')
+  assert.equal(JSON.parse(readFileSync(file)).pid, process.pid)
+  assert.equal(existsSync(join(request.stateDir, 'continue-profile.json')), false)
 })
 
 test('a damaged or missing active backup never falls through to a historical desktop', async t => {
