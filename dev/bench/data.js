@@ -1,5 +1,5 @@
 window.BENCHMARK_DATA = {
-  "lastUpdate": 1798078691301,
+  "lastUpdate": 1798424096533,
   "repoUrl": "https://github.com/tueyk/dsh-tavern",
   "entries": {
     "Mobile Web Benchmark (4x CPU)": [
@@ -108,6 +108,60 @@ window.BENCHMARK_DATA = {
             "value": 70.62,
             "unit": "MB",
             "extra": "min=64.15, max=72.99, runs=3"
+          }
+        ]
+      },
+      {
+        "commit": {
+          "author": {
+            "email": "joueyk@163.com",
+            "name": "tueyk",
+            "username": "tueyk"
+          },
+          "committer": {
+            "email": "joueyk@163.com",
+            "name": "tueyk",
+            "username": "tueyk"
+          },
+          "distinct": false,
+          "id": "02693bf75f1d26c73065ca28b416b887e6b25cd8",
+          "message": "chore(sync): 合并上游最新代码到 main",
+          "timestamp": "2026-12-28T10:04:55+08:00",
+          "tree_id": "a66b726fe510a77e9d11d528d02082a0a3c5e93a",
+          "url": "https://github.com/tueyk/dsh-tavern/commit/02693bf75f1d26c73065ca28b416b887e6b25cd8"
+        },
+        "date": 1798424094936,
+        "tool": "customSmallerIsBetter",
+        "benches": [
+          {
+            "name": "Mobile Web FCP (4x CPU)",
+            "value": 468,
+            "unit": "ms",
+            "extra": "min=452, max=512, runs=3"
+          },
+          {
+            "name": "Submit to Settled Reply TBT",
+            "value": 2882,
+            "unit": "ms",
+            "extra": "min=2544, max=3140, runs=3"
+          },
+          {
+            "name": "Submit to Settled Reply Max Long Task",
+            "value": 382,
+            "unit": "ms",
+            "extra": "min=316, max=476, runs=3"
+          },
+          {
+            "name": "Mobile Scroll Frame Time P95",
+            "value": 16.8,
+            "unit": "ms",
+            "extra": "min=16.8, max=133.4, runs=3"
+          },
+          {
+            "name": "JS Heap Used Peak",
+            "value": 65.04,
+            "unit": "MB",
+            "extra": "min=64.32, max=67.16, runs=3"
           }
         ]
       }
