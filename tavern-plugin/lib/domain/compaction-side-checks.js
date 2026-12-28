@@ -1,45 +1,23 @@
 // The operation journal describes the latest run. Each side's eligibility
 // needs its own checkpoint because a later run can include just one side.
-// Host settings and plugin policies share this journal. Settings-derived sides
-// are marked `plugin: false`; an explicit plugin side wins over its settings.
-export function composeCompactionStrategy(host, plugin) {
-  const pick = side => plugin?.[side]
-    ? { ...plugin[side], plugin: true }
-    : { ...host[side], plugin: false }
-  return { foreground: pick('foreground'), background: pick('background') }
-}
-
-export function sidePolicyKey(policy) {
-  if (!policy) return JSON.stringify(policy)
-  const { plugin: _plugin, ...rest } = policy
-  return JSON.stringify(rest)
-}
-
 export function sidePolicy(strategy, defaults, side) {
   const override = strategy?.[side === 'foreground' ? 'foreground' : 'background']
-  return override ? { ...override, plugin: override.plugin !== false } : defaults
+  return override ? { ...override, plugin: true } : defaults
 }
 
 export function sideCheck(state, { side, policy, sessionId, target, branch, rounds }) {
-  const key = sidePolicyKey(policy)
+  const key = JSON.stringify(policy)
   const previous = state.sideChecks?.[side]
   if (previous?.key === key && previous.sessionId === sessionId && previous.branch === branch) {
     if (previous.target === target) return previous
     if (!previous.target) return { ...previous, target }
   }
   const checked = { key, sessionId, target, branch, baseline: rounds }
-  if (!previous && !policy.plugin) {
-    // Carry over the per-side checkpoints saved by the settings-based fork
-    // before the upstream plugin journal was merged. Foreground used
-    // policyKey/baseline; background used its own pair.
-    const legacyKey = side === 'background' ? (state.backgroundPolicyKey ?? state.policyKey) : state.policyKey
-    const legacyBaseline = side === 'background' ? (state.backgroundBaseline ?? state.baseline) : state.baseline
-    if (legacyKey === key && state.sessionId === sessionId && state.branch === branch) {
-      checked.baseline = legacyBaseline || rounds
-      const old = state.operation
-      if (target && old?.[side + 'SessionId'] === target && ['succeeded', 'failed'].includes(old[side]?.status)) {
-        checked.last = { status: old[side].status, rounds: old.rounds || rounds, afterPercent: old.afterPercent }
-      }
+  if (!previous && !policy.plugin && state.policyKey === key && state.sessionId === sessionId && state.branch === branch) {
+    checked.baseline = state.baseline || rounds
+    const old = state.operation
+    if (target && old?.[side + 'SessionId'] === target && ['succeeded', 'failed'].includes(old[side]?.status)) {
+      checked.last = { status: old[side].status, rounds: old.rounds || rounds, afterPercent: old.afterPercent }
     }
   }
   return checked

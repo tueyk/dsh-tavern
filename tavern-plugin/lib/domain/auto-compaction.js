@@ -3,7 +3,7 @@ import { RETAINED_STORY_ROUNDS } from './story-compaction.js'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { TIMELINE_MEMBERS, memberName } from './background-members.js'
-import { composeCompactionStrategy, recordSideCheck, sideCheck, sideEligible, sidePolicy, sidePolicyKey } from './compaction-side-checks.js'
+import { recordSideCheck, sideCheck, sideEligible, sidePolicy } from './compaction-side-checks.js'
 
 const CAPACITY_WARNING = '无法取得当前模型上下文容量，自动压缩暂停；请配置模型窗口或改用轮数模式。'
 const SETTLEMENT_DEFERRED = '状态结算尚未完成，请在结算后重试压缩。'
@@ -13,30 +13,11 @@ export function compactionPolicy(value = {}) {
   const rounds = value.rounds ?? 20, percent = value.percent ?? 80
   // Story rounds kept verbatim after the summary (no settings UI; 0 restores DSH's behavior).
   const retainRounds = value.retainRounds ?? RETAINED_STORY_ROUNDS
-  if (!['manual', 'rounds', 'percent', 'off'].includes(mode)) throw new Error('请选择有效的上下文压缩模式')
+  if (!['manual', 'rounds', 'percent'].includes(mode)) throw new Error('请选择有效的上下文压缩模式')
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > 1000) throw new Error('自动压缩轮数须为 1–1000 的整数')
   if (!Number.isInteger(percent) || percent < 10 || percent > 95) throw new Error('自动压缩比例须为 10–95 的整数')
   if (!Number.isInteger(retainRounds) || retainRounds < 0 || retainRounds > 100) throw new Error('压缩保留轮数须为 0–100 的整数')
   return { mode, rounds, percent, retainRounds, revision: value.revision || 0 }
-}
-// Tavern settings can store each story side separately; older profiles and
-// some host tests still carry a single legacy policy. Normalize both shapes.
-export function contextCompactionPolicy(value = {}) {
-  const source = value && typeof value === 'object' ? value : {}
-  if (!Object.hasOwn(source, 'foreground') && !Object.hasOwn(source, 'background')) {
-    const legacy = compactionPolicy(source)
-    return {
-      foreground: legacy,
-      background: { mode: legacy.mode, rounds: legacy.rounds, percent: legacy.percent, revision: legacy.revision },
-    }
-  }
-  const foreground = compactionPolicy(source.foreground ?? {})
-  const rawBackground = source.background ?? {}
-  const background = compactionPolicy({ ...rawBackground, retainRounds: RETAINED_STORY_ROUNDS })
-  return {
-    foreground,
-    background: { mode: background.mode, rounds: background.rounds, percent: background.percent, revision: background.revision },
-  }
 }
 export function storyRoundKeys(chat) {
   return [...new Set((chat.messages || []).filter(m => m.role === 'assistant' && !m.greeting && Number.isSafeInteger(m.turn)).map(m => String(m.turn)))]
@@ -47,14 +28,7 @@ export function createAutoCompaction(deps) {
   const jobs = new Map(), reserved = new Set()
   const blocked = chat => reserved.has(chat.id) || chat.contextCompaction?.operation?.status === 'running'
   const sidesFor = operation => ['foreground', ...TIMELINE_MEMBERS].filter(side => operation[side])
-  const hostPolicy = async () => contextCompactionPolicy(await deps.policy())
-  // deps.strategy only supplies authorized plugin overrides. The host settings
-  // remain the default for every side the plugin leaves out.
-  const strategyFor = async (sessionId, host) => composeCompactionStrategy(host || await hostPolicy(), await deps.strategy?.(sessionId))
-  // Background percent is measured inside the bound background Agent against
-  // its own window; the story scheduler handles rounds and foreground percent.
-  const isAutoScheduled = (side, policy) => policy.mode === 'rounds' || (side === 'foreground' && policy.mode === 'percent')
-  const isManualSide = policy => policy.plugin === true || policy.mode !== 'off'
+  const strategyFor = sessionId => deps.strategy?.(sessionId)
   // Compaction progress reaches the page through session reads; announce each
   // write so an open panel refreshes from the signal instead of polling.
   async function save(id, mutate) {
@@ -82,13 +56,10 @@ export function createAutoCompaction(deps) {
       const metadata = await deps.readMetadata(sessionId)
       if (!metadata || !['story', 'script'].includes(metadata.mode)) return null
       if (!jobs.has(metadata.id) && metadata.contextCompaction?.operation?.status !== 'running') {
-        let host
-        try { host = await hostPolicy() }
+        let policy
+        try { policy = compactionPolicy(await deps.policy()) }
         catch { /* The normal job path persists policy/configuration errors. */ }
-        if (host) {
-          const strategy = await strategyFor(sessionId, host)
-          if (!isAutoScheduled('foreground', strategy.foreground) && !isAutoScheduled('background', strategy.background)) return null
-        }
+        if (policy?.mode === 'manual' && !await strategyFor(sessionId)) return null
       }
     }
     // Eligibility uses only rounds, timeline and compaction metadata. Load full
@@ -137,18 +108,14 @@ export function createAutoCompaction(deps) {
     const signal = options.signal || new AbortController().signal
     let chat = await discardForeignOperation(initial)
     if (!chat) return null
-    let state = chat.contextCompaction || {}
-    const host = await hostPolicy()
-    const policy = host.foreground
-    const strategy = await strategyFor(initial.sessionId, host)
+    let state = chat.contextCompaction || {}, policy = compactionPolicy(await deps.policy())
+    const strategy = await strategyFor(initial.sessionId)
     // An idle manual policy has no work or baseline to maintain. In particular,
     // do not invalidate rollback's undo point with a bookkeeping-only write.
     if (!options.manual && !strategy && state.operation?.status !== 'running' && policy.mode === 'manual') return null
     let rounds = storyRoundKeys(chat)
     const branch = chat.timeline?.branchId || ''
     const policyKey = JSON.stringify(policy)
-    // Both sides now travel through the per-side journal below; the old
-    // single-policy reset remains only for callers that supply no strategy.
     if (!strategy && state.operation?.status !== 'running' && (state.policyKey !== policyKey || state.sessionId !== chat.sessionId || state.branch !== branch)) {
       chat = await save(chat.id, old => ({ ...old, sessionId: chat.sessionId, branch, policyKey, baseline: rounds, operation: null, warning: '',
         ...(old.sideChecks ? { sideChecks: null, sideWarnings: null } : {}),
@@ -162,7 +129,11 @@ export function createAutoCompaction(deps) {
     if (strategy && !recover) {
       const sides = ['foreground', ...TIMELINE_MEMBERS]
       const policies = sides.map(side => sidePolicy(strategy, policy, side))
-      if (!options.manual && !sides.some((side, i) => isAutoScheduled(side, policies[i]))) return null
+      // An explicit background percentage is measured in the bound Agent,
+      // whose model and input budget may differ from the foreground's.
+      const scheduled = (side, selected) => selected.mode === 'rounds'
+        || (selected.mode === 'percent' && (side === 'foreground' || !selected.plugin))
+      if (!options.manual && !sides.some((side, i) => scheduled(side, policies[i]))) return null
       const checks = Object.fromEntries(sides.map((side, index) => [side, sideCheck(state, {
         side, policy: policies[index], sessionId: chat.sessionId, branch, rounds,
         target: side === 'foreground' ? chat.sessionId : chat.timeline?.participants?.[side]?.sessionId || '',
@@ -173,7 +144,7 @@ export function createAutoCompaction(deps) {
         state = chat.contextCompaction
       }
       const measure = !options.manual && sides.some((side, i) => checks[side].target
-        && isAutoScheduled(side, policies[i]) && policies[i].mode === 'percent')
+        && scheduled(side, policies[i]) && policies[i].mode === 'percent')
       const pressure = measure ? await deps.pressure(options.agent, signal, options.pendingMessages, initial.sessionId) : null
       selectedPressure = pressure?.percent
       if (measure && !Number.isFinite(pressure?.percent) && state.warning !== CAPACITY_WARNING && !state.warning) {
@@ -182,8 +153,7 @@ export function createAutoCompaction(deps) {
         await save(chat.id, old => old.warning === CAPACITY_WARNING ? { ...old, warning: '' } : old)
       }
       selectedSides = sides.filter((side, i) => checks[side].target && (options.manual
-        ? isManualSide(policies[i])
-        : (isAutoScheduled(side, policies[i]) && sideEligible(checks[side], policies[i], rounds, selectedPressure))))
+        || (scheduled(side, policies[i]) && sideEligible(checks[side], policies[i], rounds, selectedPressure))))
       if (!selectedSides.length) return null
     } else if (!options.manual && !recover) {
       // Suppress repeated failures for the same history, not all future rounds.
@@ -251,17 +221,18 @@ export function createAutoCompaction(deps) {
       if (activity.busy || (!recover && activity.phase === 'pending')) throw new Error('后台任务刚开始，请稍后重试压缩')
       reserved.add(chat.id)
       if (!recover) {
-        if (!options.manual) {
+        if (!options.manual && deps.strategy) {
           const latest = await strategyFor(initial.sessionId)
+          if (!selectedSides && latest) return
           if (selectedSides) {
             if ((chat.timeline?.branchId || '') !== branch) return
             const current = chat.contextCompaction?.sideChecks
             rounds = storyRoundKeys(chat)
             selectedSides = selectedSides.filter(side => {
               const selected = sidePolicy(latest, policy, side)
-              const target = side === 'foreground' ? chat.sessionId : chat.timeline?.participants?.[side]?.sessionId || ''
+              const target = side === 'foreground' ? chat.sessionId : chat.timeline?.participants?.[side]?.sessionId
               return current?.[side]?.key === sidePolicyKeys[side] && current[side].target === target
-                && sidePolicyKey(selected) === sidePolicyKeys[side]
+                && JSON.stringify(selected) === sidePolicyKeys[side]
                 && sideEligible(current[side], selected, rounds, selectedPressure)
             })
             if (!selectedSides.length) return
@@ -332,12 +303,12 @@ export function createAutoCompaction(deps) {
       let vetoed = 0
       const sides = sidesFor(operation)
       async function canDispatch(side) {
-        if ((options.manual && !recover) || operation.reason === 'manual') return true
+        if ((options.manual && !recover) || operation.reason === 'manual' || !deps.strategy) return true
         const latest = await strategyFor(initial.sessionId)
-        const selected = sidePolicy(latest, policy, side)
+        const selected = sidePolicy(latest, operation.sidePolicyKeys ? compactionPolicy(await deps.policy()) : policy, side)
         if (selected.mode === 'off') return false
         if (!operation.sidePolicyKeys) return !selected.plugin
-        if (sidePolicyKey(selected) !== operation.sidePolicyKeys[side]) return false
+        if (JSON.stringify(selected) !== operation.sidePolicyKeys[side]) return false
         if (side === 'foreground') return true
         const current = await (deps.readState || deps.readChat)(initial.sessionId)
         return current?.id === initial.id && current.timeline?.participants?.[side]?.sessionId === operation[side + 'SessionId']
@@ -474,9 +445,8 @@ export function createAutoCompaction(deps) {
   async function recordForeground(sessionId) {
     const chat = await (deps.readState || deps.readChat)(sessionId)
     if (!chat) return
-    const host = await hostPolicy()
-    const policy = host.foreground
-    const strategy = await strategyFor(sessionId, host)
+    const policy = compactionPolicy(await deps.policy())
+    const strategy = await strategyFor(sessionId)
     if (strategy) return recordExternalSide(chat, strategy, policy, 'foreground', sessionId)
     const policyKey = JSON.stringify(policy)
     await save(chat.id, old => ({ ...old, sessionId, branch: chat.timeline?.branchId || '', policyKey, baseline: storyRoundKeys(chat),
@@ -492,12 +462,10 @@ export function createAutoCompaction(deps) {
         last: { status: 'succeeded', rounds } } } }
     })
   }
-  async function recordBackground(sessionId, side, target) {
+  async function recordBackground(sessionId, side, target, strategy) {
     const chat = await (deps.readState || deps.readChat)(sessionId)
     if (chat?.timeline?.participants?.[side]?.sessionId !== target) return
-    const host = await hostPolicy()
-    const strategy = await strategyFor(sessionId, host)
-    return recordExternalSide(chat, strategy, host.foreground, side, target)
+    return recordExternalSide(chat, strategy, compactionPolicy(await deps.policy()), side, target)
   }
   // Reconcile durable compaction operations orphaned by a prior process crash/restart
   // so they cannot leave auto-choices or compaction locks blocked under manual policy.

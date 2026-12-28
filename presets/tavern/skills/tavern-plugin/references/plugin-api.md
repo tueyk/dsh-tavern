@@ -6,8 +6,6 @@ DSH Tavern 把扩展功能交给第三方 **DSH 插件**：文生图、文生视
 
 宿主通过 `ctx.tavern.capabilities` 公布可选能力。插件按能力名和版本探测；新增能力不要求旧插件升级接口版本。当前 `galleryProvider: 1` 可把插件自己保存的图片列入 Tavern 对话画廊，适合没有正文轮次的卡片工作台图库；`pricingProvider: 1` 让插件给界面报会话模型的价格。两者都见[媒体与数据](plugin-api-data.md)。
 
-`contextCompaction: 1` 提供只读的上下文压缩设置查询 `getContextCompaction()`，用于需要知道酒馆自身压缩是否已关闭的记忆类插件；前后台各有独立的 `manual`、`rounds`、`percent`、`off` 模式，没有活动对局也能读取全局值。见[游戏 API](plugin-api-game.md)。
-
 `historyWindow: 1` 让插件为每次正文请求指定只携带最近多少轮已提交历史（`0` 为不带往轮原文），只裁剪发往模型的请求，不改存档、显示、结算和正常注入段落；与摘要卷、重生成和降级规则见[正文、结算与任务](plugin-api-prompt.md)。
 
 生图扩展另提供 `imageModels: 1`（查询已配置模型、指定来源和模型生成）、`imageLibrary: 1`（提供与查询人物、服装库），用法与数据契约见[生图模型与人物、服装库](plugin-api-data.md)。

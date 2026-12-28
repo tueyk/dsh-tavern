@@ -1359,13 +1359,7 @@
                 setCompactionNotice("");
                 try {
                     const op = await executeSessionCompaction(props.contextSessionId, compaction.operation);
-                    const foregroundDone = op.foreground?.status === "succeeded";
-                    const backgroundDone = op.background?.status === "succeeded";
-                    setCompactionNotice(foregroundDone && backgroundDone
-                        ? (globalThis.__dshTavernT?.("requestContext.acb08efe") ?? "前后台压缩已启动")
-                        : backgroundDone
-                            ? (globalThis.__dshTavernT?.("requestContext.compactionBackgroundDone") ?? "后台压缩已完成")
-                            : (globalThis.__dshTavernT?.("requestContext.373ecf23") ?? "压缩已完成"));
+                    setCompactionNotice(op.backgroundSessionId ? (globalThis.__dshTavernT?.("requestContext.acb08efe") ?? "前后台压缩已启动") : (globalThis.__dshTavernT?.("requestContext.373ecf23") ?? "压缩已完成"));
                     setRefresh(v => v + 1);
                 } catch (err) {
                     setCompactionNotice(String(err && err.message || err));
@@ -1388,7 +1382,7 @@
                         scope,
                         onScopeChange: setScope,
                         onSelectSection: jumpToSection,
-                        onCompact: meta?.compactionEnabled === false ? null : handleCompact,
+                        onCompact: handleCompact,
                         compacting: effectiveCompacting,
                         compactionNotice,
                         loading,
@@ -1702,7 +1696,7 @@
                         meta: latest.meta,
                         variant: "popover",
                         onSelectSection: key => openFullAnalysis(key),
-                        onCompact: latest.meta?.compactionEnabled === false ? null : handleCompact,
+                        onCompact: handleCompact,
                         compacting: effectiveCompacting,
                         compactError: compactError,
                         compactionNotice: compactNotice,
@@ -1755,7 +1749,7 @@
                                     meta: latest.meta,
                                     variant: "sheet",
                                     onSelectSection: key => openSheetDetail(key),
-                                    onCompact: latest.meta?.compactionEnabled === false ? null : handleCompact,
+                                    onCompact: handleCompact,
                                     compacting: effectiveCompacting,
                                     onClose: () => setSheetState({ open: false, view: "overview", detailKey: "" })
                                 })
