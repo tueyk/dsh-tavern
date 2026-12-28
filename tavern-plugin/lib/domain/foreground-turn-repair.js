@@ -141,35 +141,56 @@ function matchMoveForTurn(context, oldTurn, valueText = '') {
 
 // Turn-keyed maps whose single key belongs to the moved floor only. If the old
 // turn is shared with a kept floor, text disambiguates; otherwise leave the old
-// record for the kept floor. The target slot belongs to the moved floor.
+// record for the kept floor. The target slot belongs to the moved floor; stage
+// every move first so a floor that moves into another moved floor's old slot
+// keeps both records (same as nativeCommits / regeneratedDshTurns).
 function moveKeyedTurnMap(map, context, textOf) {
   if (!map || typeof map !== 'object' || Array.isArray(map)) return false
-  let changed = false
+  const staged = []
+  const seen = new Set()
   for (const move of context.moves) {
     const oldKey = String(move.fromTurn)
-    if (!Object.hasOwn(map, oldKey)) continue
+    if (seen.has(oldKey) || !Object.hasOwn(map, oldKey)) continue
     const record = map[oldKey]
     const matched = matchMoveForTurn(context, move.fromTurn, textOf ? textOf(record) : '')
     if (!matched) continue
-    delete map[oldKey]
-    map[String(matched.toTurn)] = record
-    changed = true
+    seen.add(oldKey)
+    staged.push({ oldKey, newKey: String(matched.toTurn), record })
   }
-  return changed
+  if (staged.length === 0) return false
+  for (const entry of staged) delete map[entry.oldKey]
+  for (const entry of staged) map[entry.newKey] = entry.record
+  return true
+}
+
+function operationBranchOf(operation) {
+  return str(operation?.committedBranchId || operation?.basedOn?.branchId)
+}
+
+function frameUserTextOf(frame) {
+  const input = frame?.userInput
+  return input && typeof input === 'object' ? str(input.sourceText) : ''
+}
+
+function frameStoryTurnOf(frame) {
+  const storyTurn = Number(frame?.storyTurn)
+  return Number.isSafeInteger(storyTurn) && storyTurn > 0 ? storyTurn : Number(frame?.turn)
 }
 
 function moveTimelineState(chat, context) {
   const timeline = chat.timeline
   if (!timeline || typeof timeline !== 'object' || Array.isArray(timeline)) return false
   let changed = false
+  const branchId = str(timeline.branchId)
   const operationMoves = new Map()
   const operations = timeline.operations
+  const hasOperation = id => Boolean(id) && Boolean(operations) && typeof operations === 'object' && !Array.isArray(operations) && Object.hasOwn(operations, id)
   if (operations && typeof operations === 'object' && !Array.isArray(operations)) {
     const byTurn = new Map()
     let order = 0
     for (const [id, operation] of Object.entries(operations)) {
       order++
-      if (!operation || typeof operation !== 'object' || operation.kind !== 'body' || operation.placeholder) continue
+      if (!operation || typeof operation !== 'object' || operation.kind !== 'body' || operation.placeholder || operation.status === 'running') continue
       const turn = Number(operation.turn)
       if (!Number.isSafeInteger(turn) || turn <= 0) continue
       const list = byTurn.get(turn) || []
@@ -182,15 +203,63 @@ function moveTimelineState(chat, context) {
       const committed = list.filter(entry => ['completed', 'foreground-completed'].includes(entry.operation.status))
       const pool = committed.length ? committed : list
       const sorted = pool.slice().sort((a, b) => (Number(a.operation.createdAt) || 0) - (Number(b.operation.createdAt) || 0) || a.order - b.order)
-      const kept = context.keptRowsByTurn.get(turn)?.length || 0
-      const count = Math.min(turnMoves.length, Math.max(0, sorted.length - kept))
-      for (let index = 0; index < count; index++) {
-        const move = turnMoves[turnMoves.length - count + index]
-        const entry = sorted[sorted.length - count + index]
-        if (Number(entry.operation.turn) === move.toTurn) continue
-        entry.operation.turn = move.toTurn
+      const keptRows = context.keptRowsByTurn.get(turn) || []
+      // Operations left behind by a rolled-back branch stay in the timeline.
+      // They can still own a kept floor (it came from that branch), but they can
+      // never be claimed by a floor of the current branch.
+      const claimable = entry => {
+        const ownerBranch = operationBranchOf(entry.operation)
+        return !ownerBranch || !branchId || ownerBranch === branchId
+      }
+      // Committed operations record the raw user input. Match that text first so
+      // a kept floor without any operation (imported or trimmed history) cannot
+      // reserve the slot the moved floor's own operation occupies.
+      const opsByText = new Map()
+      for (const entry of sorted) {
+        const text = str(entry.operation.userText).trim()
+        if (text === '') continue
+        const group = opsByText.get(text) || []
+        group.push(entry)
+        opsByText.set(text, group)
+      }
+      const keptTextCounts = new Map()
+      for (const row of keptRows) {
+        const text = userTextForMove(context.messages, row)
+        if (text === '') continue
+        keptTextCounts.set(text, (keptTextCounts.get(text) || 0) + 1)
+      }
+      // The oldest operations matching a kept floor's own input stay with it.
+      const reserved = new Set()
+      for (const [text, count] of keptTextCounts) {
+        for (const entry of (opsByText.get(text) || []).filter(claimable).slice(0, count)) reserved.add(entry.id)
+      }
+      const taken = new Set()
+      const claimed = new Set()
+      const claim = (move, entry) => {
+        taken.add(entry.id)
+        claimed.add(move)
         operationMoves.set(entry.id, move)
-        changed = true
+        if (Number(entry.operation.turn) !== move.toTurn) {
+          entry.operation.turn = move.toTurn
+          changed = true
+        }
+      }
+      for (let index = turnMoves.length - 1; index >= 0; index--) {
+        const move = turnMoves[index]
+        const text = userTextForMove(context.messages, move)
+        if (text === '') continue
+        const available = (opsByText.get(text) || []).filter(entry => !reserved.has(entry.id) && !taken.has(entry.id) && claimable(entry))
+        if (available.length === 0) continue
+        claim(move, available[available.length - 1])
+      }
+      const restMoves = turnMoves.filter(move => !claimed.has(move))
+      const restOps = sorted.filter(entry => !reserved.has(entry.id) && !taken.has(entry.id) && claimable(entry))
+      if (restMoves.length > 0 && restOps.length > 0) {
+        const keptRemaining = Math.max(0, keptRows.length - reserved.size)
+        const count = Math.min(restMoves.length, Math.max(0, restOps.length - keptRemaining))
+        for (let index = 0; index < count; index++) {
+          claim(restMoves[restMoves.length - count + index], restOps[restOps.length - count + index])
+        }
       }
     }
   }
@@ -199,22 +268,33 @@ function moveTimelineState(chat, context) {
     if (!checkpoint || typeof checkpoint !== 'object') continue
     const oldTurn = Number(checkpoint.turn)
     if (!Number.isSafeInteger(oldTurn) || oldTurn <= 0) continue
-    const linked = checkpoint.operationId ? operationMoves.get(str(checkpoint.operationId)) : null
-    if (checkpoint.operationId && !linked) continue
+    const operationId = str(checkpoint.operationId)
+    const linked = operationId ? operationMoves.get(operationId) : null
+    // A checkpoint whose operation still exists but was not moved belongs to a
+    // kept floor (or another branch). Only a missing/trimmed operation falls
+    // back to its user text.
+    if (operationId && !linked && hasOperation(operationId)) continue
     const move = linked || matchMoveForTurn(context, oldTurn, checkpoint.userText)
     if (move && oldTurn === move.fromTurn) { checkpoint.turn = move.toTurn; changed = true }
   }
   const frames = chat.foregroundFrames
   if (frames && typeof frames === 'object' && !Array.isArray(frames)) {
-    const branchId = str(chat.timeline?.branchId)
     for (const frame of Object.values(frames)) {
       if (!frame || typeof frame !== 'object') continue
-      let move = operationMoves.get(str(frame.operationId))
+      if (frame.branchId && branchId && str(frame.branchId) !== branchId) continue
+      const operationId = str(frame.operationId)
+      let move = operationId ? operationMoves.get(operationId) : null
       if (!move) {
-        if (frame.branchId && branchId && str(frame.branchId) !== branchId) continue
-        move = matchMoveForTurn(context, Number(frame.turn))
+        if (operationId && hasOperation(operationId)) continue
+        move = matchMoveForTurn(context, frameStoryTurnOf(frame), frameUserTextOf(frame))
       }
-      if (move && Number(frame.turn) !== move.toTurn) { frame.turn = move.toTurn; changed = true }
+      if (move) {
+        let touched = false
+        if (Number(frame.turn) !== move.toTurn) { frame.turn = move.toTurn; touched = true }
+        const storyTurn = Number(frame.storyTurn)
+        if (Number.isSafeInteger(storyTurn) && storyTurn > 0 && storyTurn !== move.toTurn) { frame.storyTurn = move.toTurn; touched = true }
+        if (touched) changed = true
+      }
     }
   }
   return changed
@@ -312,7 +392,7 @@ export function repairChatTurnOrder(chat) {
     const context = moveContext(chat, moves)
     if (moveTimelineState(chat, context)) changed = true
     if (moveKeyedTurnMap(chat.userInputEdits, context, record => record?.text)) changed = true
-    if (moveKeyedTurnMap(chat.runtimeInputs, context, record => record?.text)) changed = true
+    if (moveKeyedTurnMap(chat.runtimeInputs, context, record => str(record?.source) || str(record?.text))) changed = true
     if (moveScriptState(chat, context)) changed = true
     if (moveCompaction(chat, moves)) changed = true
   }
