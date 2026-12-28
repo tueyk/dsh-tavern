@@ -9,7 +9,7 @@ function isPlay(chat) {
 }
 
 function assistantTurnOf(row) {
-  if (!row || row.role !== 'assistant') return 0
+  if (!row || row.role !== 'assistant' || row.placeholder === true) return 0
   const turn = Number(row.turn)
   if (Number.isSafeInteger(turn) && turn > 0) return turn
   return row.greeting ? 1 : 0
@@ -25,40 +25,68 @@ export function maxVisibleAssistantTurn(chat) {
   return highest
 }
 
+/** The max after the same normalization repairChatTurnOrder applies, without writing. */
+export function normalizedMaxAssistantTurn(chat) {
+  let highest = 0
+  for (const row of Array.isArray(chat?.messages) ? chat.messages : []) {
+    if (!row || row.role !== 'assistant' || row.placeholder === true) continue
+    const before = assistantTurnOf(row)
+    highest = before > highest ? before : highest + 1
+  }
+  return highest
+}
+
+/** Whether any committed assistant floor would need a fresh turn number. */
+export function chatTurnOrderNeedsRepair(chat) {
+  let highest = 0
+  for (const row of Array.isArray(chat?.messages) ? chat.messages : []) {
+    if (!row || row.role !== 'assistant' || row.placeholder === true) continue
+    const before = assistantTurnOf(row)
+    if (before <= highest) return true
+    highest = before
+  }
+  return false
+}
+
 function moveKeyedMap(map, moves) {
   if (!map || typeof map !== 'object' || Array.isArray(map)) return false
-  let changed = false
+  const staged = []
   for (const move of moves) {
     const oldKey = String(move.fromTurn)
     if (!Object.hasOwn(map, oldKey)) continue
     const newKey = String(move.toTurn)
-    if (Object.hasOwn(map, newKey)) continue
-    map[newKey] = map[oldKey]
-    delete map[oldKey]
-    changed = true
+    staged.push({ oldKey, newKey, value: map[oldKey] })
   }
-  return changed
+  if (staged.length === 0) return false
+  for (const move of staged) delete map[move.oldKey]
+  for (const move of staged) {
+    if (Object.hasOwn(map, move.newKey)) continue
+    map[move.newKey] = move.value
+  }
+  return true
 }
 
-function moveNativeCommits(chat, moves) {
+function moveNativeCommits(chat, moves, ambiguousTurns) {
   const commits = chat.nativeCommits
   if (!commits || typeof commits !== 'object' || Array.isArray(commits)) return false
-  let changed = false
+  const staged = []
   for (const move of moves) {
     const oldKey = String(move.fromTurn)
     const entry = commits[oldKey]
     if (!entry || typeof entry !== 'object') continue
     const belongs = Number.isSafeInteger(entry.messageIndex)
       ? entry.messageIndex === move.messageIndex
-      : Number(entry.turn) === move.fromTurn
+      : !ambiguousTurns.has(move.fromTurn) && Number(entry.turn) === move.fromTurn
     if (!belongs) continue
-    const newKey = String(move.toTurn)
-    if (Object.hasOwn(commits, newKey)) continue
-    commits[newKey] = { ...entry, turn: move.toTurn }
-    delete commits[oldKey]
-    changed = true
+    staged.push({ oldKey, newKey: String(move.toTurn), turn: move.toTurn, entry })
   }
-  return changed
+  if (staged.length === 0) return false
+  for (const move of staged) delete commits[move.oldKey]
+  for (const move of staged) {
+    if (Object.hasOwn(commits, move.newKey)) continue
+    commits[move.newKey] = { ...move.entry, turn: move.turn }
+  }
+  return true
 }
 
 /**
@@ -74,9 +102,15 @@ export function repairChatTurnOrder(chat) {
   let changed = false
   let highest = 0
   let previousAssistant = -1
+  const sourceTurnCounts = new Map()
+  for (const row of messages) {
+    if (!row || row.role !== 'assistant' || row.placeholder === true) continue
+    const turn = assistantTurnOf(row)
+    sourceTurnCounts.set(turn, (sourceTurnCounts.get(turn) || 0) + 1)
+  }
   for (let index = 0; index < messages.length; index++) {
     const row = messages[index]
-    if (!row || row.role !== 'assistant') continue
+    if (!row || row.role !== 'assistant' || row.placeholder === true) continue
     const before = assistantTurnOf(row)
     if (before > highest) {
       highest = before
@@ -94,13 +128,15 @@ export function repairChatTurnOrder(chat) {
     if (row.turn !== next) { row.turn = next; changed = true }
     for (let userIndex = previousAssistant + 1; userIndex < index; userIndex++) {
       const user = messages[userIndex]
-      if (user?.role === 'user' && user.turn !== next) { user.turn = next; changed = true }
+      if (user?.role === 'user' && user.placeholder !== true && user.turn !== next) { user.turn = next; changed = true }
     }
     previousAssistant = index
   }
   if (moves.length) {
-    if (moveNativeCommits(chat, moves)) changed = true
-    if (moveKeyedMap(chat.regeneratedDshTurns, moves)) changed = true
+    const ambiguousTurns = new Set(moves.map(move => move.fromTurn).filter(turn => (sourceTurnCounts.get(turn) || 0) > 1))
+    if (moveNativeCommits(chat, moves, ambiguousTurns)) changed = true
+    const uniqueMoves = moves.filter(move => (sourceTurnCounts.get(move.fromTurn) || 0) === 1)
+    if (moveKeyedMap(chat.regeneratedDshTurns, uniqueMoves)) changed = true
   }
   return { changed, moves, maxTurn: highest }
 }
@@ -120,6 +156,7 @@ export function sessionTurnFloor(events) {
 export function createForegroundTurnRepair({
   readChat, updateChat, readNativeEvents, reserveSessionTurns, rotateSession = null,
   isSessionBusy = () => false,
+  requestSessionRepair = null,
   logger = console
 } = {}) {
   async function reserveTurns(sessionId, maxTurn, reason) {
@@ -139,24 +176,32 @@ export function createForegroundTurnRepair({
       return { rotated: false, reserved: false, floor, busy: true }
     }
     if (typeof reserveSessionTurns !== 'function') return { rotated: false, reserved: false, floor, unavailable: true }
-    await reserveSessionTurns(sessionId, maxTurn, { reason })
+    const outcome = await reserveSessionTurns(sessionId, maxTurn, { reason })
+    if (outcome === false) return { rotated: false, reserved: false, floor, busy: true }
     return { rotated: false, reserved: true, floor: maxTurn, before: floor }
   }
 
-  async function repairChat(chat, { reason = 'repair', allowSessionRepair = true } = {}) {
+  async function repairChat(chat, { reason = 'repair', allowSessionRepair = true, deferIfBusy = true } = {}) {
     if (!chat || !isPlay(chat) || typeof updateChat !== 'function') return { changed: false, moves: [], maxTurn: 0 }
     if (allowSessionRepair && isSessionBusy(str(chat.sessionId))) {
+      if (deferIfBusy) {
+        try { requestSessionRepair?.(str(chat.sessionId), str(chat.id)) }
+        catch (error) { logger.warn?.('dsh-tavern: 安排延后轮次修复失败', str(chat.id), str(error?.message || error)) }
+      }
       return { changed: false, moves: [], maxTurn: maxVisibleAssistantTurn(chat), skippedBusy: true }
     }
     let changed = false
     let moves = []
-    await updateChat(chat.id, current => {
-      const report = repairChatTurnOrder(current)
-      changed = report.changed
-      moves = report.moves
-      return report.changed ? current : undefined
-    }, { source: 'foreground.turn-repair', touchUpdatedAt: false })
-    const latest = changed || moves.length ? (await readChat(chat.id)) || chat : chat
+    let latest = chat
+    if (chatTurnOrderNeedsRepair(chat)) {
+      await updateChat(chat.id, current => {
+        const report = repairChatTurnOrder(current)
+        changed = report.changed
+        moves = report.moves
+        return report.changed ? current : undefined
+      }, { source: 'foreground.turn-repair', touchUpdatedAt: false })
+      if (changed || moves.length) latest = (await readChat(chat.id)) || chat
+    }
     const maxTurn = maxVisibleAssistantTurn(latest)
     let session = { rotated: false, reserved: false, floor: 0 }
     if (allowSessionRepair && maxTurn > 0 && str(latest.sessionId)) {
@@ -184,12 +229,20 @@ export function createForegroundTurnRepair({
     const current = chat && Array.isArray(chat.messages) ? chat : await readChat?.(str(sessionId))
     if (!current || !isPlay(current)) return
     const nativeTurn = Math.max(0, Number(turn) || 0)
-    const maxTurn = maxVisibleAssistantTurn(current)
+    let maxTurn = normalizedMaxAssistantTurn(current)
+    if (chatTurnOrderNeedsRepair(current)) {
+      // Normalize committed floors even when nativeTurn already clears the old
+      // max: bumping an out-of-order tail can raise the effective max to or
+      // past the turn that is about to open.
+      const report = await repairChat(current, { reason: 'guard', allowSessionRepair: false })
+      maxTurn = Math.max(maxTurn, Number(report?.maxTurn) || 0)
+    }
     if (nativeTurn > maxTurn) return
     // The current native turn is already open, so only persisted chat turns can
-    // be normalized here; the session counter is repaired by startup/next retry.
-    try { await repairChat(current, { reason: 'guard', allowSessionRepair: false }) }
-    catch (error) { logger.warn?.('dsh-tavern: 修复错位轮次失败', str(current.id), str(error?.message || error)) }
+    // be normalized here; the owning runtime reserves boundary turns once the
+    // agent is idle, after this rejected turn has ended.
+    try { requestSessionRepair?.(str(sessionId), str(current.id)) }
+    catch (error) { logger.warn?.('dsh-tavern: 安排轮次修复失败', str(current.id), str(error?.message || error)) }
     const error = new Error('会话轮次错位，本轮已取消；请重新发送，让宿主先修复会话轮次。')
     error.code = 'TAVERN_TURN_OUT_OF_ORDER'
     error.details = { sessionId: str(sessionId), chatId: str(current.id), turn: nativeTurn, maxTurn }
@@ -198,4 +251,26 @@ export function createForegroundTurnRepair({
   }
 
   return { repairChat, repairChatById, recoverAll, assertTurnAlignment, reserveTurns }
+}
+
+/** Wait for the running agent to go idle, then reserve the session's missing turns. */
+export function createTurnRepairScheduler({ getAgent, repair, logger = console } = {}) {
+  const pending = new Map()
+  return function scheduleTurnRepair(sessionId, chatId) {
+    const sid = str(sessionId), cid = str(chatId)
+    if (!sid || !cid || typeof repair !== 'function') return Promise.resolve()
+    const key = sid + '\n' + cid
+    if (pending.has(key)) return pending.get(key)
+    let agent
+    try { agent = typeof getAgent === 'function' ? getAgent(sid) : undefined } catch {}
+    const idle = typeof agent?.whenIdle === 'function'
+      ? Promise.resolve().then(() => agent.whenIdle()).catch(() => {})
+      : Promise.resolve()
+    const task = idle
+      .then(() => repair(cid, sid))
+      .catch(error => { logger.warn?.('dsh-tavern: 延后修复会话轮次失败', cid, str(error?.message || error)) })
+      .finally(() => { if (pending.get(key) === task) pending.delete(key) })
+    pending.set(key, task)
+    return task
+  }
 }

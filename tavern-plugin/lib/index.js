@@ -43,7 +43,7 @@ import { registerModelStreamHooks } from './hooks/model-stream.js'
 import { registerTurnLifecycleHooks } from './hooks/turn-lifecycle.js'
 import { createForegroundWorldbookLimit } from './domain/foreground-worldbook-limit.js'
 import { registerAndroidNativeEventBridge } from './android-native-events.js'
-import { isSurfaceEditTurn, reserveStoryTurns } from './domain/session-events.js'
+import { isSurfaceEditTurn, reserveStoryTurns, sessionScanState } from './domain/session-events.js'
 import { createNarrativeDamper, normalizeDamperGameOverride } from './domain/narrative-damper.js'
 import { createDamperSettings, DAMPER_GAME_DATA_OWNER } from './domain/damper-settings.js'
 import { createPlayerActions } from './domain/player-actions.js'
@@ -276,7 +276,7 @@ import { createGameFootprint } from './domain/game-footprint.js'
 import { createConversationDeletionWorkflow } from './domain/conversation-deletion.js'
 import { createForegroundSessionReaper } from './domain/foreground-session-reaper.js'
 import { createForegroundSessionRotation } from './domain/foreground-session-rotation.js'
-import { createForegroundTurnRepair } from './domain/foreground-turn-repair.js'
+import { createForegroundTurnRepair, createTurnRepairScheduler } from './domain/foreground-turn-repair.js'
 import { readFileSync } from 'node:fs'
 import { readdir, readFile, mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -2838,6 +2838,7 @@ export async function apply(ctx, config) {
   })
 
   let foregroundTurnRepair = null
+  let scheduleTurnRepair = null
   let settleRuntimeReadiness
   const runtimeReadiness = new Promise(function (resolve) { settleRuntimeReadiness = resolve })
   async function initializeRuntimeState() {
@@ -3063,19 +3064,29 @@ export async function apply(ctx, config) {
     notifyPluginTimeline,
     mvuForegroundPolicyFor
   })
+  scheduleTurnRepair = createTurnRepairScheduler({
+    getAgent: id => agentRegistry.get(id),
+    repair: chatId => foregroundTurnRepair.repairChatById(chatId, { reason: 'guard-retry', deferIfBusy: false }),
+    logger: console
+  })
   foregroundTurnRepair = createForegroundTurnRepair({
     readChat, updateChat, readNativeEvents: id => readNativeEvents(id),
     reserveSessionTurns: (sessionId, maxTurn, { reason } = {}) => withForegroundTaskAgent(sessionId, async agent => {
       const session = agent?.session
       if (!session) throw new Error('找不到要修复轮次的前台会话')
+      if ((agent?.phase?.kind && agent.phase.kind !== 'idle') || agent?.status === 'running') return false
+      const scan = sessionScanState(session)
+      if (scan.openTurn !== null || scan.lastTurnStartIndex > scan.lastTurnEndIndex || scan.compactionOpen) return false
       reserveStoryTurns(session, maxTurn, agent)
       await sessionStore.flush(session)
+      return true
     }),
     rotateSession: (sessionId, options) => foregroundSessionRotation.rotate(sessionId, options),
     isSessionBusy: sessionId => {
       const agent = agentRegistry.get(str(sessionId))
-      return (agent?.phase?.kind && agent.phase.kind !== 'idle') || agent?.status === 'running'
+      return Boolean((agent?.phase?.kind && agent.phase.kind !== 'idle') || agent?.status === 'running')
     },
+    requestSessionRepair: (sessionId, chatId) => scheduleTurnRepair?.(sessionId, chatId),
     logger: console
   })
 
