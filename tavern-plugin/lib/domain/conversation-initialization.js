@@ -399,6 +399,13 @@ export function createConversationInitialization(options) {
       text = openingText(chat, card)
       if (text === '') return
       if (openingMessageIndex(events, chat, text, true) >= 0) return
+      // Only repair a genuinely empty original track (or its still-open turn-1
+      // frame). A rotated or already populated session owns its own turns;
+      // writing a turn-1 opening after later events would corrupt the log.
+      const hasMessages = events.some(event => event.type === 'assistant/message' || event.type === 'user/message')
+      const hasLaterTurn = events.some(event => ['turn/start', 'turn/end', 'step/start'].includes(event.type) && Number(event.data?.turn) > 1)
+      const turn1Closed = events.some(event => event.type === 'turn/end' && Number(event.data?.turn) === 1)
+      if (hasMessages || hasLaterTurn || turn1Closed) return
       logger.warn('dsh-tavern: 恢复会话缺少原生开场白，补写开场事件', { sessionId })
     }
     if (text === null) text = openingText(chat, card)

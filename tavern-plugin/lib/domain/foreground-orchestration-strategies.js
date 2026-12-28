@@ -768,6 +768,9 @@ export function createNativePlayOrchestrationStrategy(options) {
     const branchId = input.chat?.timeline?.branchId
     const previousTurn = frozenTurnContexts.get(sessionId)
     const sameTurn = play && !firstStep && previousTurn?.turn === turn && previousTurn.branchId === branchId && previousTurn.chat?.id === input.chat?.id
+    if (play && firstStep && !sameTurn && typeof options.assertTurnAlignment === 'function') {
+      await options.assertTurnAlignment({ sessionId, turn, chat: input.chat })
+    }
     let resolvedHistoryWindow = null
     if (play && !sameTurn && typeof options.resolveHistoryWindow === 'function') {
       try {
