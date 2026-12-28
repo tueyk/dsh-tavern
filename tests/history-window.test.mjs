@@ -84,7 +84,7 @@ test('正文投影：窗口只裁旧轮原文及该轮附带资料，保留本�
   assert.deepEqual(projectChatHistoryMessages({ chat, historyWindow: { rounds: 0, includeSummary: true } }), [])
 })
 
-test('正文投影：已有压缩摘要按前台压缩开关决定保留，窗口只数摘要截断点之后的原文轮次', () => {
+test('正文投影：摘要卷是否保留由 includeSummary 入参决定，窗口只数摘要截断点之后的原文轮次', () => {
   const chat = {
     id: 'chat-window-compacted',
     mode: 'story',
