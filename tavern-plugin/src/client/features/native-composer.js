@@ -140,6 +140,16 @@ function createNativeComposer() {
         if (!binding || !event.isTrusted) return;
         event.preventDefault();
         event.stopPropagation();
+        openBinding(binding);
+    }
+
+    function openForReader(editor, event) {
+        const binding = editors.get(editor);
+        if (!port || !binding || !event?.isTrusted || !editor.isContentEditable) return;
+        openBinding(binding);
+    }
+
+    function openBinding(binding) {
         if (active) return;
         const { input, root } = binding;
         const snapshot = input.state.getSnapshot();
@@ -156,9 +166,11 @@ function createNativeComposer() {
         const phrases = nativeComposerQuickItems(quick.phrases, 12);
         const request = ++serial;
         const labels = nativeComposerLabels(projection);
+        const pane = root.ownerDocument?.querySelector("[data-conversation-scroll]");
         const message = {
             type: "open", request, text, dark, accent, sendMotion: typeof tavernSendMotion !== "undefined" && tavernSendMotion.enabled(),
             sendLayout: true, labels,
+            followTail: Boolean(pane && pane.scrollTop > 0 && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 2),
             sendOverlay: !labels.length && !snapshot.attachmentIds.length && snapshot.phase === "plain",
             characters, suggestions, phrases,
             caret: last?.rev === snapshot.draftRev ? last.caret : text.length,
@@ -348,7 +360,7 @@ function createNativeComposer() {
             detach();
         };
     }
-    return { install, bind, supportsBodyEdit, openBodyEdit };
+    return { install, bind, openForReader, supportsBodyEdit, openBodyEdit };
 }
 
 const tavernNativeComposer = createNativeComposer();

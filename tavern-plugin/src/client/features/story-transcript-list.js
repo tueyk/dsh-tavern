@@ -862,6 +862,7 @@ function createTavernStoryTranscriptFeature(deps) {
 				ref: setArticleRef,
 				className: 'dsh-tavern-story-transcript-row dsh-tavern-assistant dsh-tavern-story-floor dsh-tavern-story-streaming',
 				'data-story-transition': isRegenWaiting ? 'regen-waiting' : 'gen-waiting',
+				style: row.reserveOnly ? { visibility: 'hidden' } : undefined,
 				'aria-busy': 'true',
 				'aria-live': 'polite'
 			}),
@@ -1368,7 +1369,13 @@ function createTavernStoryTranscriptFeature(deps) {
 				return entry.kind === 'rollback' || entry.kind === 'rollback-to' || entry.kind === 'withdraw' || entry.kind === 'delete'
 			}))
 			const needRegenDraft = Boolean(transitionSnapshot && transitionSnapshot.regenDraft === true)
-			const needNormalGenDraft = Boolean(!needRegenDraft && !hasRemovingEntry && !isRegenerating && props.running === true && !props.partial)
+			// On APK the accepted user row and running state arrive in separate
+			// commits. Reserve the same footprint before measuring the landing.
+			const tail = arranged.at(-1)
+			const waitingForRun = Boolean(typeof window !== 'undefined' && window.DshTavernNative
+				&& !props.running && tail?.role === 'user' && tail.requestId
+				&& props.pendingInputs?.some(input => input.requestId === tail.requestId))
+			const needNormalGenDraft = Boolean(!needRegenDraft && !hasRemovingEntry && !isRegenerating && (props.running === true || waitingForRun) && !props.partial)
 			if ((needRegenDraft || needNormalGenDraft) && arranged.length > 0 && arranged[arranged.length - 1]?.role === 'user' && atTranscriptTail) {
 				const maxTurn = arranged.reduce(function (acc, item) { return Math.max(acc, Number(item && (item.legacyTurn || (item.message && item.message.turn))) || 0) }, 0)
 				const nextTurn = maxTurn + 1
@@ -1385,6 +1392,7 @@ function createTavernStoryTranscriptFeature(deps) {
 					streaming: true,
 					optimisticRegenDraft: needRegenDraft,
 					optimisticGeneratingDraft: needNormalGenDraft,
+					reserveOnly: waitingForRun && needNormalGenDraft,
 					tool: null,
 					projection: { version: 1, turn: nextTurn, text: '', mode: 'markdown', warnings: [] },
 					message: { role: 'assistant', turn: nextTurn, text: '', placeholder: true }
@@ -1542,7 +1550,7 @@ function createTavernStoryTranscriptFeature(deps) {
 			items.push(h(TavernStoryReader, {
 				key: 'reader:' + sessionId, root: readerRoot, sessionId, rows, projectionView, storyView: props.view,
 				running: props.running, failure, from: transcript?.from, loadOlder: props.loadOlder,
-				loading: props.loading, onClose: () => setReaderRoot(null)
+				loading: props.loading, historyError: props.historyError, onClose: () => setReaderRoot(null)
 			}))
 		}
 		return h(React.Fragment, null, items)
@@ -1710,7 +1718,7 @@ function createTavernStoryTranscriptFeature(deps) {
 				state.status === 'refreshing' ? (globalThis.__dshTavernT?.("storyTranscriptList.2358991e") ?? "正在加载更早…") : (globalThis.__dshTavernT?.("storyTranscriptList.b6cea080") ?? "加载更早"))) : null
 		return h(React.Fragment, null, scene, error, older,
 			h(TavernStoryTranscriptList, { transcript: transcript, partial: props.partial, running: props.running,
-				loadOlder: props.loadOlder, loading: state.status === 'refreshing',
+				loadOlder: props.loadOlder, loading: state.status === 'refreshing', historyError: state.status === 'error',
 				runningCalls: props.runningCalls, pendingInputs: props.pendingInputs, emptyLabel: props.emptyLabel, sessionId: props.sessionId, view: props.view,
 				executeSlash: props.executeSlash, frameOwner: props.frameOwner, loadImage: props.loadImage, renderFactorySlot: props.renderFactorySlot,
 				showPlayProcess: props.showPlayProcess, showDamperStatus: props.showDamperStatus, useChat: props.useChat, host: props.host, turnFooter: props.turnFooter,
