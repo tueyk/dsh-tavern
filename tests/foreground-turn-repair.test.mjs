@@ -278,3 +278,143 @@ test('createTurnRepairScheduler 等待 agent 空闲后执行一次延后修复',
   await schedule('session-old', 'chat-1')
   assert.equal(repaired.length, 2)
 })
+
+test('旧轮次共享时，操作、检查点和前景帧只迁走属于错位楼层的部分', () => {
+  const chat = {
+    mode: 'story',
+    messages: [
+      message(0, 'assistant', 1, { greeting: true }),
+      message(1, 'user', 2, { text: '旧输入2' }), message(2, 'assistant', 2),
+      message(3, 'user', 5, { text: '输入5' }), message(4, 'assistant', 5),
+      message(5, 'user', 2, { text: '错位输入2' }), message(6, 'assistant', 2, { messageUid: 'bad-2' })
+    ],
+    timeline: {
+      schemaVersion: 1, branchId: 'branch-1',
+      operations: {
+        'op-old2': { id: 'op-old2', kind: 'body', status: 'completed', turn: 2, userText: '旧输入2', createdAt: 100 },
+        'op-new2': { id: 'op-new2', kind: 'body', status: 'completed', turn: 2, userText: '错位输入2', createdAt: 300 },
+        'op-old5': { id: 'op-old5', kind: 'body', status: 'completed', turn: 5, userText: '输入5', createdAt: 200 },
+        'op-failed2': { id: 'op-failed2', kind: 'body', status: 'failed', turn: 2, userText: '错位输入2', createdAt: 400 }
+      },
+      checkpoints: [
+        { id: 'cp-old2', operationId: 'op-old2', turn: 2, userText: '旧输入2' },
+        { id: 'cp-new2', operationId: 'op-new2', turn: 2, userText: '错位输入2' },
+        { id: 'cp-legacy-new', turn: 2, userText: '错位输入2' },
+        { id: 'cp-legacy-old', turn: 2, userText: '旧输入2' }
+      ]
+    },
+    foregroundFrames: {
+      'op-old2': { kind: 'foreground', operationId: 'op-old2', turn: 2, branchId: 'branch-1' },
+      'op-new2': { kind: 'foreground', operationId: 'op-new2', turn: 2, branchId: 'branch-1' },
+      'op-failed2': { kind: 'foreground', operationId: 'op-failed2', turn: 2, branchId: 'branch-1' },
+      'trimmed-same-turn': { kind: 'foreground', operationId: 'op-trimmed', turn: 2, branchId: 'branch-1' }
+    }
+  }
+  const report = repairChatTurnOrder(chat)
+  assert.deepEqual(report.moves, [{ messageIndex: 6, fromTurn: 2, toTurn: 6, messageUid: 'bad-2' }])
+  assert.equal(chat.timeline.operations['op-old2'].turn, 2)
+  assert.equal(chat.timeline.operations['op-new2'].turn, 6)
+  assert.equal(chat.timeline.operations['op-old5'].turn, 5)
+  assert.equal(chat.timeline.operations['op-failed2'].turn, 2)
+  assert.deepEqual(chat.timeline.checkpoints.map(item => [item.id, item.turn]), [
+    ['cp-old2', 2], ['cp-new2', 6], ['cp-legacy-new', 6], ['cp-legacy-old', 2]
+  ])
+  assert.deepEqual(Object.fromEntries(Object.entries(chat.foregroundFrames).map(([key, value]) => [key, value.turn])), {
+    'op-old2': 2, 'op-new2': 6, 'op-failed2': 2, 'trimmed-same-turn': 2
+  })
+})
+
+test('独占旧轮的输入编辑、运行输入和剧本准备状态迁到新轮次', () => {
+  const chat = {
+    mode: 'story',
+    messages: [
+      message(0, 'assistant', 1, { greeting: true }),
+      message(1, 'assistant', 7),
+      message(2, 'user', 2, { text: '错位输入2' }), message(3, 'assistant', 2, { messageUid: 'bad-2' })
+    ],
+    userInputEdits: { '2': { text: '错位输入2', id: 'edit-2' }, '7': { text: '旧输入7', id: 'edit-7' } },
+    runtimeInputs: { '2': { source: 'projected', text: '错位输入2' }, '7': { source: 'projected', text: '旧输入7' } },
+    scriptState: { cursor: 1, prepared: { nativeTurn: 2, userText: '错位输入2', chunkId: 'chunk-2' } },
+    foregroundFrames: {
+      'trimmed-op': { kind: 'foreground', operationId: 'trimmed-op', turn: 2, branchId: 'branch-1' }
+    },
+    timeline: { schemaVersion: 1, branchId: 'branch-1' }
+  }
+  const report = repairChatTurnOrder(chat)
+  assert.deepEqual(report.moves, [{ messageIndex: 3, fromTurn: 2, toTurn: 8, messageUid: 'bad-2' }])
+  assert.equal(chat.userInputEdits['2'], undefined)
+  assert.equal(chat.userInputEdits['8'].id, 'edit-2')
+  assert.equal(chat.userInputEdits['7'].id, 'edit-7')
+  assert.equal(chat.runtimeInputs['2'], undefined)
+  assert.equal(chat.runtimeInputs['8'].text, '错位输入2')
+  assert.equal(chat.runtimeInputs['7'].text, '旧输入7')
+  assert.equal(chat.scriptState.prepared.nativeTurn, 8)
+  assert.equal(chat.scriptState.prepared.chunkId, 'chunk-2')
+  assert.equal(chat.foregroundFrames['trimmed-op'].turn, 8)
+})
+
+test('旧轮共享时，文本指向保留楼层的输入编辑和剧本状态不迁移', () => {
+  const chat = {
+    mode: 'story',
+    messages: [
+      message(0, 'assistant', 1, { greeting: true }),
+      message(1, 'user', 2, { text: '旧输入2' }), message(2, 'assistant', 2),
+      message(3, 'user', 2, { text: '错位输入2' }), message(4, 'assistant', 2, { messageUid: 'bad-2' })
+    ],
+    userInputEdits: { '2': { text: '旧输入2', id: 'edit-old' } },
+    runtimeInputs: { '2': { source: 'projected', text: '旧输入2' } },
+    scriptState: { prepared: { nativeTurn: 2, userText: '旧输入2', chunkId: 'chunk-old' } }
+  }
+  const report = repairChatTurnOrder(chat)
+  assert.deepEqual(report.moves, [{ messageIndex: 4, fromTurn: 2, toTurn: 3, messageUid: 'bad-2' }])
+  assert.equal(chat.userInputEdits['2'].id, 'edit-old')
+  assert.equal(chat.userInputEdits['3'], undefined)
+  assert.equal(chat.runtimeInputs['2'].text, '旧输入2')
+  assert.equal(chat.runtimeInputs['3'], undefined)
+  assert.equal(chat.scriptState.prepared.nativeTurn, 2)
+})
+
+test('compaction 端点属于错位楼层时更新轮次边界，摘要校验摘要值保持不变', () => {
+  const digest = 'a'.repeat(64)
+  const chat = {
+    mode: 'story',
+    messages: [
+      message(0, 'assistant', 1, { greeting: true }),
+      message(1, 'assistant', 3),
+      message(2, 'user', 2), message(3, 'assistant', 2, { messageUid: 'bad-2' })
+    ],
+    compaction: {
+      version: 1, throughMessageUid: 'bad-2', throughTurn: 2,
+      volumes: [{ id: 'v1', fromTurn: 2, throughTurn: 2, throughMessageUid: 'bad-2',
+        sourceRange: { kind: 'volume', fromTurn: 2, digest }, text: '【剧情摘要】前情' }]
+    }
+  }
+  const report = repairChatTurnOrder(chat)
+  assert.deepEqual(report.moves, [{ messageIndex: 3, fromTurn: 2, toTurn: 4, messageUid: 'bad-2' }])
+  assert.equal(chat.compaction.throughTurn, 4)
+  assert.equal(chat.compaction.throughMessageUid, 'bad-2')
+  assert.equal(chat.compaction.volumes[0].throughTurn, 4)
+  assert.equal(chat.compaction.volumes[0].fromTurn, 4)
+  assert.equal(chat.compaction.volumes[0].sourceRange.fromTurn, 4)
+  assert.equal(chat.compaction.volumes[0].sourceRange.digest, digest)
+})
+
+test('compaction 端点不是错位楼层时保持原覆盖范围不变', () => {
+  const digest = 'b'.repeat(64)
+  const compaction = {
+    version: 1, throughMessageUid: 'uid-2', throughTurn: 7,
+    volumes: [{ id: 'v1', fromTurn: 1, throughTurn: 7, throughMessageUid: 'uid-2',
+      sourceRange: { kind: 'volume', fromTurn: 1, digest }, text: '【剧情摘要】前情' }]
+  }
+  const chat = {
+    mode: 'story',
+    messages: [
+      message(0, 'assistant', 1, { greeting: true }),
+      message(1, 'user', 7), message(2, 'assistant', 7),
+      message(3, 'user', 2), message(4, 'assistant', 2, { messageUid: 'bad-2' })
+    ],
+    compaction: structuredClone(compaction)
+  }
+  repairChatTurnOrder(chat)
+  assert.deepEqual(chat.compaction, compaction)
+})

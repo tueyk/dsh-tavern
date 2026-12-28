@@ -89,10 +89,182 @@ function moveNativeCommits(chat, moves, ambiguousTurns) {
   return true
 }
 
+function userTextForMove(messages, move) {
+  for (let index = move.messageIndex - 1; index >= 0; index--) {
+    const row = messages[index]
+    if (!row) continue
+    if (row.role === 'assistant') break
+    if (row.role === 'user') return str(row.text ?? row.sourceText ?? '').trim()
+  }
+  return ''
+}
+
+function moveContext(chat, moves) {
+  const messages = Array.isArray(chat?.messages) ? chat.messages : []
+  const movedIndexes = new Set(moves.map(move => move.messageIndex))
+  const keptTurns = new Set()
+  const keptRowsByTurn = new Map()
+  for (let index = 0; index < messages.length; index++) {
+    const row = messages[index]
+    if (!row || row.role !== 'assistant' || row.placeholder === true || movedIndexes.has(index)) continue
+    const turn = assistantTurnOf(row)
+    keptTurns.add(turn)
+    const list = keptRowsByTurn.get(turn) || []
+    list.push({ messageIndex: index, fromTurn: turn })
+    keptRowsByTurn.set(turn, list)
+  }
+  const byFrom = new Map()
+  for (const move of moves) {
+    const list = byFrom.get(move.fromTurn) || []
+    list.push(move)
+    byFrom.set(move.fromTurn, list)
+  }
+  return { messages, moves, keptTurns, keptRowsByTurn, byFrom }
+}
+
+function matchMoveForTurn(context, oldTurn, valueText = '') {
+  const turn = Number(oldTurn)
+  const candidates = context.byFrom.get(turn) || []
+  if (candidates.length === 0) return null
+  const kept = context.keptTurns.has(turn)
+  if (candidates.length === 1 && !kept) return candidates[0]
+  const text = str(valueText).trim()
+  if (!text) return null
+  const matched = candidates.filter(move => userTextForMove(context.messages, move) === text)
+  if (matched.length !== 1) return null
+  if (kept) {
+    const keptTexts = (context.keptRowsByTurn.get(turn) || []).map(move => userTextForMove(context.messages, move))
+    if (keptTexts.includes(text)) return null
+  }
+  return matched[0]
+}
+
+// Turn-keyed maps whose single key belongs to the moved floor only. If the old
+// turn is shared with a kept floor, text disambiguates; otherwise leave the old
+// record for the kept floor. The target slot belongs to the moved floor.
+function moveKeyedTurnMap(map, context, textOf) {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) return false
+  let changed = false
+  for (const move of context.moves) {
+    const oldKey = String(move.fromTurn)
+    if (!Object.hasOwn(map, oldKey)) continue
+    const record = map[oldKey]
+    const matched = matchMoveForTurn(context, move.fromTurn, textOf ? textOf(record) : '')
+    if (!matched) continue
+    delete map[oldKey]
+    map[String(matched.toTurn)] = record
+    changed = true
+  }
+  return changed
+}
+
+function moveTimelineState(chat, context) {
+  const timeline = chat.timeline
+  if (!timeline || typeof timeline !== 'object' || Array.isArray(timeline)) return false
+  let changed = false
+  const operationMoves = new Map()
+  const operations = timeline.operations
+  if (operations && typeof operations === 'object' && !Array.isArray(operations)) {
+    const byTurn = new Map()
+    let order = 0
+    for (const [id, operation] of Object.entries(operations)) {
+      order++
+      if (!operation || typeof operation !== 'object' || operation.kind !== 'body' || operation.placeholder) continue
+      const turn = Number(operation.turn)
+      if (!Number.isSafeInteger(turn) || turn <= 0) continue
+      const list = byTurn.get(turn) || []
+      list.push({ id, operation, order })
+      byTurn.set(turn, list)
+    }
+    for (const [turn, list] of byTurn) {
+      const turnMoves = (context.byFrom.get(turn) || []).slice().sort((a, b) => a.messageIndex - b.messageIndex)
+      if (turnMoves.length === 0) continue
+      const committed = list.filter(entry => ['completed', 'foreground-completed'].includes(entry.operation.status))
+      const pool = committed.length ? committed : list
+      const sorted = pool.slice().sort((a, b) => (Number(a.operation.createdAt) || 0) - (Number(b.operation.createdAt) || 0) || a.order - b.order)
+      const kept = context.keptRowsByTurn.get(turn)?.length || 0
+      const count = Math.min(turnMoves.length, Math.max(0, sorted.length - kept))
+      for (let index = 0; index < count; index++) {
+        const move = turnMoves[turnMoves.length - count + index]
+        const entry = sorted[sorted.length - count + index]
+        if (Number(entry.operation.turn) === move.toTurn) continue
+        entry.operation.turn = move.toTurn
+        operationMoves.set(entry.id, move)
+        changed = true
+      }
+    }
+  }
+  const checkpoints = Array.isArray(timeline.checkpoints) ? timeline.checkpoints : []
+  for (const checkpoint of checkpoints) {
+    if (!checkpoint || typeof checkpoint !== 'object') continue
+    const oldTurn = Number(checkpoint.turn)
+    if (!Number.isSafeInteger(oldTurn) || oldTurn <= 0) continue
+    const linked = checkpoint.operationId ? operationMoves.get(str(checkpoint.operationId)) : null
+    if (checkpoint.operationId && !linked) continue
+    const move = linked || matchMoveForTurn(context, oldTurn, checkpoint.userText)
+    if (move && oldTurn === move.fromTurn) { checkpoint.turn = move.toTurn; changed = true }
+  }
+  const frames = chat.foregroundFrames
+  if (frames && typeof frames === 'object' && !Array.isArray(frames)) {
+    const branchId = str(chat.timeline?.branchId)
+    for (const frame of Object.values(frames)) {
+      if (!frame || typeof frame !== 'object') continue
+      let move = operationMoves.get(str(frame.operationId))
+      if (!move) {
+        if (frame.branchId && branchId && str(frame.branchId) !== branchId) continue
+        move = matchMoveForTurn(context, Number(frame.turn))
+      }
+      if (move && Number(frame.turn) !== move.toTurn) { frame.turn = move.toTurn; changed = true }
+    }
+  }
+  return changed
+}
+
+function moveScriptState(chat, context) {
+  const state = chat.scriptState
+  const prepared = state && typeof state === 'object' ? state.prepared : null
+  if (!prepared || typeof prepared !== 'object') return false
+  const oldTurn = Number(prepared.nativeTurn)
+  if (!Number.isSafeInteger(oldTurn) || oldTurn <= 0) return false
+  const move = matchMoveForTurn(context, oldTurn, prepared.userText)
+  if (!move || oldTurn !== move.fromTurn) return false
+  prepared.nativeTurn = move.toTurn
+  return true
+}
+
+function moveCompaction(chat, moves) {
+  const compaction = chat.compaction
+  if (!compaction || typeof compaction !== 'object' || Array.isArray(compaction)) return false
+  let changed = false
+  const volumes = Array.isArray(compaction.volumes) ? compaction.volumes : []
+  for (const move of moves) {
+    const messageUid = str(move.messageUid)
+    if (!messageUid) continue
+    for (const volume of volumes) {
+      if (!volume || typeof volume !== 'object') continue
+      if (str(volume.throughMessageUid) !== messageUid || Number(volume.throughTurn) !== move.fromTurn) continue
+      const singleTurn = Number(volume.fromTurn) === move.fromTurn
+        && (volume.sourceRange === undefined || Number(volume.sourceRange?.fromTurn) === move.fromTurn)
+      volume.throughTurn = move.toTurn
+      if (singleTurn) {
+        volume.fromTurn = move.toTurn
+        if (volume.sourceRange && typeof volume.sourceRange === 'object') volume.sourceRange.fromTurn = move.toTurn
+      }
+      changed = true
+    }
+    if (str(compaction.throughMessageUid) === messageUid && Number(compaction.throughTurn) === move.fromTurn) {
+      compaction.throughTurn = move.toTurn
+      changed = true
+    }
+  }
+  return changed
+}
+
 /**
  * Make assistant story turns strictly increasing in visible message order.
  * The offending floor receives a fresh turn above everything before it; its
- * paired user rows follow. Plugin per-turn data is intentionally left alone:
+ * paired user rows follow. Host turn-keyed state follows the moved floor;
+ * plugin per-turn data is intentionally left alone:
  * records written against a bad anchor must not be re-attached to a repaired
  * floor (that could expose a duplicate memory code made from a partial view).
  */
@@ -137,6 +309,12 @@ export function repairChatTurnOrder(chat) {
     if (moveNativeCommits(chat, moves, ambiguousTurns)) changed = true
     const uniqueMoves = moves.filter(move => (sourceTurnCounts.get(move.fromTurn) || 0) === 1)
     if (moveKeyedMap(chat.regeneratedDshTurns, uniqueMoves)) changed = true
+    const context = moveContext(chat, moves)
+    if (moveTimelineState(chat, context)) changed = true
+    if (moveKeyedTurnMap(chat.userInputEdits, context, record => record?.text)) changed = true
+    if (moveKeyedTurnMap(chat.runtimeInputs, context, record => record?.text)) changed = true
+    if (moveScriptState(chat, context)) changed = true
+    if (moveCompaction(chat, moves)) changed = true
   }
   return { changed, moves, maxTurn: highest }
 }
