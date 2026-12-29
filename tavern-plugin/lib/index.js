@@ -3658,16 +3658,6 @@ export async function apply(ctx, config) {
       // Experiment file overrides UI setting when present; otherwise use UI history mode.
       historyLayout: resolveActiveHistoryLayout,
       assertTurnAlignment: input => foregroundTurnRepair.assertTurnAlignment(input),
-      async resolveHistoryWindow(input) {
-        const resolved = await pluginApi.resolveHistoryWindow(input)
-        if (!resolved || resolved.rounds === null) return resolved
-        const effective = { ...resolved, includeSummary: true }
-        console.warn('dsh-tavern: 本轮正文历史窗口', JSON.stringify({
-          sessionId: input.gameId, turn: input.turn, rounds: effective.rounds, source: effective.source,
-          foregroundCompression: 'on'
-        }))
-        return effective
-      },
       resolveHistoryPolicy: ({ gameId, ...context }) => pluginApi.historyPolicies.forGame(gameId, context),
       systemAppend: sessionId => resolveSystemAppend(sessionId),
       stagedRequests: runtimePresetSnapshots,

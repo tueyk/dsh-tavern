@@ -365,19 +365,17 @@ export function projectChatHistoryMessages({
   currentTurn = null,
   currentInputMessage = null,
   rawUserText = '',
-  historyWindow = null,
-  historyPolicy = null,
+  historyPolicy = null
 } = {}) {
   if (!chat || !Array.isArray(chat.messages)) return null
   const messages = chat.messages
 
   const boundary = resolveHistoryCompactionBoundary({ chat, session })
   const startIndex = Math.max(0, Math.min(messages.length, boundary.startIndex))
-  const effectivePolicy = combineHistoryPolicy(historyPolicy, historyWindow)
-  const summary = effectivePolicy?.includeSummary === false ? null : boundary.summaryMessage
+  const summary = historyPolicy?.includeSummary === false ? null : boundary.summaryMessage
   // An empty original-history window needs no authoritative rows. This matters
   // when the current input is available but historical pages failed to load.
-  if (effectivePolicy?.rounds === 0) {
+  if (historyPolicy?.rounds === 0) {
     const summaryOnly = summary && projectCheckpointHistory(summary, false)
     return summaryOnly ? [summaryOnly] : []
   }
@@ -450,7 +448,8 @@ export function projectChatHistoryMessages({
   const projected = []
   if (summary) projected.push(summary)
 
-  const windowRounds = effectivePolicy?.rounds ?? null
+  const windowRounds = historyPolicy && Number.isSafeInteger(historyPolicy.rounds) && historyPolicy.rounds >= 0
+    ? historyPolicy.rounds : null
   const visibleEntries = windowRounds === null ? entries : selectRecentHistoryRounds(entries, windowRounds)
   for (const { index, row, role, text } of visibleEntries) {
     const stableId = row.messageUid || (
@@ -800,16 +799,6 @@ function projectCheckpointHistory(message, transcriptOnly) {
   return content.length > 0 ? { ...message, content } : null
 }
 
-export function combineHistoryPolicy(historyPolicy = null, historyWindow = null) {
-  const policyRounds = historyPolicy && Number.isSafeInteger(historyPolicy.rounds) && historyPolicy.rounds >= 0
-    ? historyPolicy.rounds : null
-  const windowRounds = historyWindow && Number.isSafeInteger(historyWindow.rounds) && historyWindow.rounds >= 0
-    ? historyWindow.rounds : null
-  const rounds = policyRounds === null ? windowRounds : windowRounds === null ? policyRounds : Math.min(policyRounds, windowRounds)
-  const includeSummary = historyPolicy?.includeSummary !== false && historyWindow?.includeSummary !== false
-  return rounds === null && includeSummary ? null : { rounds, includeSummary }
-}
-
 export function projectFallbackHistoryPolicy(messages, policy) {
   if (policy?.rounds !== 0 && policy?.includeSummary !== false) return messages
   const split = splitCurrentTurnFromRequestMessages(messages)
@@ -857,7 +846,6 @@ export function projectChatBackedPlayMessages({
     currentTurn: turnNumber,
     currentInputMessage: split.currentInput,
     rawUserText,
-    historyWindow: staged?.historyWindow || null,
     historyPolicy: staged?.historyPolicy || null
   })
   let historyPrefix
@@ -866,7 +854,7 @@ export function projectChatBackedPlayMessages({
   } else {
     // Keep the off-surface turn frame even when a positive window cannot be
     // counted. Only the historical portion falls back to the native surface.
-    if ((!staged?.historyPolicy && !staged?.historyWindow) || !fallbackMessages) return null
+    if (!staged?.historyPolicy || !fallbackMessages) return null
     const fallback = fallbackMessages()
     split = splitCurrentTurnFromRequestMessages(fallback)
     if (!split) return null

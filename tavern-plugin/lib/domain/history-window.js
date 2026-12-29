@@ -1,24 +1,3 @@
-// Public historyWindow plugin capability: pure value parsing and the
-// request-only trimming rule for authoritative visible story rows.
-
-export const HISTORY_WINDOW_TIMEOUT_MS = 1000
-
-/** Parse one plugin's returned window. `rounds: null` means no constraint. */
-export function parseHistoryWindowResult(value) {
-  if (value === null || value === undefined || value === Infinity) return { valid: true, rounds: null }
-  if (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0) {
-    return { valid: true, rounds: value === 0 ? 0 : value }
-  }
-  const kind = typeof value === 'number'
-    ? String(value)
-    : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value
-  return {
-    valid: false,
-    rounds: null,
-    reason: '返回值必须是 0 及以上的安全整数、null、undefined 或 Infinity（收到 ' + kind + '）',
-  }
-}
-
 /**
  * Keep complete trailing story rounds from already-filtered, chronological rows.
  * Rounds follow the host's compaction grouping: a round is closed by the last
