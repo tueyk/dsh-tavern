@@ -747,9 +747,9 @@ export function createApplicationUpdater(options) {
   }
 
   async function check(checkOptions = {}) {
-    // Self-hosted Android builds ship our own sync UI/engine. Official in-app and source
-    // updates must never advertise or replace them; only an explicitly redesigned self-host
-    // update channel may re-enable updating.
+    // Self-hosted Android builds update only through their own package channel. Official
+    // in-app and source updates must never advertise or replace them; only an explicitly
+    // redesigned self-host update channel may re-enable updating.
     if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
       const identity = await localIdentity(true)
       const current = await statusWithIdentity(identity)

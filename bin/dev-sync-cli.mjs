@@ -14,7 +14,7 @@ import { readPidRecord, removePidRecord, stopOwnedService } from './service-stop
 import { writeDevRuntimeMarker } from './dev-runtime-marker.mjs'
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url))
-const RUNTIME_PATHS = ['bin', 'config', 'presets', 'patches', 'plugins', 'tavern-plugin', 'android/native/sync-engine', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh']
+const RUNTIME_PATHS = ['bin', 'config', 'presets', 'patches', 'plugins', 'tavern-plugin', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh']
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
 const redact = value => String(value || '').replace(/([?&]token=)[^\s&]+/gi, '$1[已隐藏]')
 

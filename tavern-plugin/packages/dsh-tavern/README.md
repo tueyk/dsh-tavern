@@ -23,7 +23,7 @@
 
 [![观看 3 分钟实机演示：兼容酒馆生态，更快、更稳、更鲜活](../../../docs/images/readme/promo-video.jpg)](https://www.bilibili.com/video/BV1MHaU6NE7S/)
 
-> **自维护分支说明**：本分支在官方 DSH Tavern 基础上增加了 Android 云端存档，存档与本机备份均为明文（包含凭据），使用访问令牌鉴权；自维护版只从 `tueyk/dsh-tavern` 的 main（稳定）/ test（测试）两个通道更新安装包，源码热更新与运行时下载关闭。服务端源码与部署说明见 [`sync-server/README.md`](../../../sync-server/README.md)。下方的官网、Wiki 等文档链接仍指向官方上游项目；应用内更新与安装器默认已指向自维护仓库。
+> **自维护分支说明**：自维护版只从 `tueyk/dsh-tavern` 的 main（稳定）/ test（测试）两个通道更新安装包，源码热更新与运行时下载关闭。下方的官网、Wiki 等文档链接仍指向官方上游项目；应用内更新与安装器默认已指向自维护仓库。
 
 - **兼容 SillyTavern 生态**：人物卡、世界书、预设、正则美化、MVU、酒馆助手脚本，导入就能用。
 - **更快**：一轮约 10 秒，缓存命中率 95% 以上。

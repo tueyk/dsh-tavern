@@ -135,14 +135,6 @@ public final class MainActivity extends Activity {
                 .putExtra(TavernService.EXTRA_APK_CHECK_FORCE, force));
     }
 
-    private void openCloudArchive() {
-        try {
-            startActivity(new Intent(this, CloudArchiveActivity.class));
-        } catch (Throwable t) {
-            Toast.makeText(this, "无法打开云端存档，请重试", Toast.LENGTH_SHORT).show();
-        }
-    }
-
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -595,15 +587,6 @@ public final class MainActivity extends Activity {
             render();
         });
         updateAction = secondary(updateButtonsRow, "立即更新", true, v -> onUpdateAction());
-
-        heading(c, "云端存档");
-        LinearLayout cloudCard = card(c, 0);
-        cloudCard.setPadding(dp(16), dp(12), dp(16), dp(14));
-        TextView cloudDesc = label(cloudCard, 13, MUTED, false);
-        cloudDesc.setText("备份和恢复酒馆数据。上传或恢复前会先停止酒馆。");
-        cloudDesc.setPadding(0, 0, 0, dp(10));
-        Button cloudOpen = primary(cloudCard, "打开云端存档", v -> openCloudArchive());
-        cloudOpen.setTextSize(15);
 
         heading(c, "局域网访问");
         LinearLayout lan = card(c, 0);
@@ -1145,11 +1128,6 @@ public final class MainActivity extends Activity {
         set(statusTitle, err != null ? "出错了" : TavernService.status);
         StringBuilder s = new StringBuilder();
         if (err != null) s.append(err);
-        if (!TavernService.syncBlockedMessage.isEmpty()
-                && System.currentTimeMillis() - TavernService.syncBlockedAt < 10_000L) {
-            if (s.length() > 0) s.append('\n');
-            s.append(TavernService.syncBlockedMessage);
-        }
         if ("running".equals(phase)) {
             long minutes = (System.currentTimeMillis() - TavernService.runningSince) / 60000;
             s.append("已运行 ").append(minutes).append(" 分钟 · 内存 ").append(memoryMbCached()).append(" MB");

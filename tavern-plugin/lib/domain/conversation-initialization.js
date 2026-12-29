@@ -388,7 +388,7 @@ export function createConversationInitialization(options) {
     let target = readyTarget
     if (chat.nativeOpeningAppended === true) {
       if (!recovering) return
-      // Cloud restore can carry the chat's nativeOpeningAppended marker without
+      // A restored chat can carry the chat's nativeOpeningAppended marker without
       // the DSH session's opening event. Trusting the marker alone leaves the
       // restored session blank in DSH, which renders the landing hero instead of
       // the story view. Re-prove the event exists before skipping the repair.
