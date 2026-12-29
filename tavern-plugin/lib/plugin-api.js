@@ -1,6 +1,7 @@
 import { numberParagraphs } from './domain/stage-paragraphs.js'
 import { createHostBehaviorPolicies } from './domain/plugin-host-behavior.js'
 import { createPluginCompactionPolicies } from './domain/plugin-compaction-policy.js'
+import { createPluginHistoryPolicies } from './domain/plugin-history-policy.js'
 import { MAX_PLUGIN_DATA } from './domain/plugin-data-store.js'
 import { createHash } from 'node:crypto'
 import { createPluginGameModes } from './domain/plugin-game-mode.js'
@@ -207,7 +208,7 @@ export function createTavernPluginApi(deps) {
 
   const capabilities = Object.freeze({
     settlementTasksOnReply: 1, settlementToolRequired: 1, turnParagraphs: 1, historyWindow: 1, gameMode: 1, gameModeAgentConversation: 1, gameModeHandoff: 1, hostBehavior: 1, controlInput: 1,
-    workbenchTask: 1, workbenchModeTab: 1, mvuSettlementProvider: 1, mvuController: 1, playerAction: 1, worldbookStrategy: 1, compactionPolicy: 1,
+    workbenchTask: 1, workbenchModeTab: 1, mvuSettlementProvider: 1, mvuController: 1, playerAction: 1, worldbookStrategy: 1, compactionPolicy: 1, historyPolicy: 1,
     worldbookStaticSelection: 1, worldbookStrategyControl: 1, worldbookStrategyMaxEntries: 1, worldbookGate: 1, galleryProvider: 1, pricingProvider: 1,
     imageModels: 1, imageLibrary: 1, bodyGeneration: 1, bodyProjection: 1, stContractService: 1, guideSource: 1,
     ...(deps.scriptLibrary ? { scriptLibrary: 1, scriptLibraryRead: 1 } : {}),
@@ -323,6 +324,10 @@ export function createTavernPluginApi(deps) {
   const bodyGenerators = createBodyGenerationProviders({ allowed: allowedInGame })
   const hostBehavior = createHostBehaviorPolicies({ allowed: allowedInGame })
   const compactionPolicies = createPluginCompactionPolicies({
+    allowed: async (owner, gameId) => Boolean(await deps.resolveGame(gameId)) && allowedInGame(owner, gameId),
+    report: recordError,
+  })
+  const historyPolicies = createPluginHistoryPolicies({
     allowed: async (owner, gameId) => Boolean(await deps.resolveGame(gameId)) && allowedInGame(owner, gameId),
     report: recordError,
   })
@@ -910,6 +915,10 @@ export function createTavernPluginApi(deps) {
       const owner = ownerOf(this)
       return owned(this, () => compactionPolicies.register(owner, input), 'tavern.compactionPolicy()')
     },
+    historyPolicy(input) {
+      const owner = ownerOf(this)
+      return owned(this, () => historyPolicies.register(owner, input), 'tavern.historyPolicy()')
+    },
     registerPlayerAction({ name, prepare, receiptPaths } = {}) {
       const owner = ownerOf(this)
       if (typeof name !== 'string' || !/^[a-z][a-z0-9._-]{0,63}$/.test(name) || typeof prepare !== 'function') throw new TypeError('行动需要有效的 name 和 prepare')
@@ -1405,6 +1414,13 @@ export function createTavernPluginApi(deps) {
       const game = await requireGame(gameId)
       if (typeof deps.setGuideQueue !== 'function') throw new Error('当前 Tavern 不支持共享 Guide 队列')
       return await deps.setGuideQueue(game.sessionId, items, { expectedUsed })
+    },
+
+    async editGuideQueue({ gameId, turn, textVersion, action, position, text, items } = {}) {
+      const game = await requireGame(gameId)
+      if (typeof deps.editGuideQueue !== 'function') throw new Error('当前 Tavern 不支持按操作编辑共享 Guide 队列')
+      const anchor = turn === undefined && textVersion === undefined ? undefined : { turn, textVersion }
+      return await deps.editGuideQueue(game.sessionId, { action, position, text, items }, anchor)
     },
 
     async savePluginData({ data } = {}) {
@@ -3315,7 +3331,7 @@ export function createTavernPluginApi(deps) {
     timelineChanged, checkVersions, pluginState, cardChanged, cardImporterFor, convertCard, cardImported,
     transformImportedCard,
     gameForked, forkTurns, promptSections, turnContext, guideSections, worldbookPoolEntries, worldbookScanTexts, resolveHistoryWindow,
-    settlement, candidate, compactionNotes, compactionPolicies, replaceSettlement,
+    settlement, candidate, compactionNotes, compactionPolicies, historyPolicies, replaceSettlement,
     runSettlementTasks, hasSettlementTasks, manualTaskFor, runManualTask, stopTasks: stopAllTasks, runningTask,
     gamePlugins, setGamePlugin, resetGamePluginSettings, pluginGameSettings
   })

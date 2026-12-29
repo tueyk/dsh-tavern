@@ -3783,27 +3783,41 @@ button.dsh-tavern-immersive-wake {
   inset: auto 0 0;
   z-index: 10;
   border: 0;
-  padding: 0 12px var(--dsh-safe-bottom);
+  padding: 0 12px calc(18px + var(--dsh-safe-bottom));
   height: calc(max(84px, 100dvh / 6) + var(--dsh-safe-bottom));
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
   background: transparent;
+  box-shadow: none;
   color: var(--fork-ink, var(--dsh-ui-text, CanvasText));
-  font: 500 15px/1.4 var(--dsh-tavern-font-sans, sans-serif);
+  font: 500 13px/20px var(--dsh-tavern-font-sans, sans-serif);
+  letter-spacing: .055em;
   touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
 }
 html[data-dsh-native-edge-to-edge] [data-mobile-nav="frame"] .dsh-tavern-immersive-wake {
   --dsh-safe-bottom: 0px;
 }
 button.dsh-tavern-immersive-wake::before {
-  content: "";
-  position: absolute;
-  inset: 4px 8px calc(6px + var(--dsh-safe-bottom));
-  z-index: -1;
-  border: 2px dashed color-mix(in srgb, var(--fork-accent, var(--dsh-ui-accent, currentColor)) 72%, currentColor);
-  border-radius: var(--dsh-ui-radius-lg);
-  background: var(--fork-raised, var(--dsh-ui-surface-raised, Canvas));
-  backdrop-filter: blur(6px);
+  content: attr(aria-label);
+  --halo: var(--fork-surface, var(--dsh-ui-bg, Canvas));
+  text-shadow: 0 0 3px var(--halo), 0 0 7px var(--halo);
+  opacity: 0;
 }
-button.dsh-tavern-immersive-wake:empty { pointer-events: none; }
+button.dsh-tavern-immersive-wake:is([data-hint], :focus-visible)::before { opacity: .9; }
+button.dsh-tavern-immersive-wake:not([data-hint]) { pointer-events: none; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-dsh-motion="reduced"]) button.dsh-tavern-immersive-wake::before {
+    transition: opacity var(--dsh-motion-dur-normal) ease-out;
+  }
+  :root:not([data-dsh-motion="reduced"]) button.dsh-tavern-immersive-wake[data-hint]::before {
+    animation: dsh-immersive-hint-in var(--dsh-motion-dur-normal) var(--dsh-motion-ease-out);
+  }
+}
+@keyframes dsh-immersive-hint-in {
+  from { opacity: 0; transform: translateY(5px); }
+}
 /* 卡片 iframe 不向正文冒泡点击，中间保留一个可直接唤回的落点。 */
 [data-dsh-immersive="hidden"]:has([data-conversation-scroll] iframe) .dsh-tavern-immersive-wake::after {
   content: "";
@@ -3814,7 +3828,6 @@ button.dsh-tavern-immersive-wake:empty { pointer-events: none; }
   height: 44px;
   pointer-events: auto;
 }
-button.dsh-tavern-immersive-wake:empty:not(:focus-visible)::before { display: none; }
 button.dsh-tavern-immersive-wake[hidden] { display: none !important; }
 
 /* Desktop retains its floating exit control. */
@@ -6714,7 +6727,7 @@ html[data-dsh-tavern-prose-indent] .dsh-tavern-assistant :is(.dsh-tavern-colored
    槽位（每格 42px = 40px 按钮 + 2px 间距）：
    142 = 标题行两处间距 4×2、标题簇内间距 10、宿主动作组（dsh-web-mobile 目录开关 28 + 全屏 40）68、
    角落按钮 40、标题下限 16（390px 实测，标题行无内边距；mobile-layout-browser 断言）。
-   （手机方向 A「极简游玩」，phone-play.js）：手机游玩会话去掉角落按钮（40），全屏收进 ⋯（动作组 68 → 28），
+   （手机方向 A「极简游玩」，phone-play.js）：手机游玩会话去掉角落按钮（40），全屏和阅读移到工具区按实际宽度另计（动作组 68 → 28），
    预算降到 58 = 4 + 10 + 28 + 16（没有角落按钮，标题行只剩一处间距；审计按两处算出 62，实测 58）；卡片模式、桌面与调试视图仍是 142。 */
 @media (max-width: 1023px), (pointer: coarse) {
   body.dsh-tavern-shell-active header:has([class*="_headerUtilities"]) [class*="_titleRow"] {
@@ -7327,7 +7340,7 @@ button.dsh-tavern-transfer-check:disabled { cursor: default; }
 .dsh-tavern-send-flight {
   position: fixed; pointer-events: none; z-index: var(--dsh-z-floating-tool, 3000);
   box-sizing: border-box; overflow: hidden; white-space: pre-wrap; overflow-wrap: anywhere;
-  transform-origin: top left; will-change: transform, opacity, width, height, box-shadow;
+  transform-origin: top left; will-change: transform, opacity;
   backface-visibility: hidden;
 }
 [data-dsh-send-handoff] { visibility: hidden !important; }
@@ -7335,7 +7348,7 @@ button.dsh-tavern-transfer-check:disabled { cursor: default; }
 [data-dsh-send-opening] > .dsh-tavern-story-body { transform-origin: right bottom; }
 .dsh-tavern-send-flight[data-dsh-send-profile="desktop"] {
   transform-origin: left top;
-  will-change: transform, opacity, background-color, box-shadow;
+  will-change: transform, opacity;
 }
 [data-dsh-send-source-hidden], [data-dsh-send-source-hidden] * {
   color: transparent !important;
@@ -9267,7 +9280,7 @@ body.dsh-tavern-shell-active [data-shortcut-modal="settings"][role="dialog"][ari
 
 /* 阅读模式使用当前会话的输入座与卡片。原貌仅替换顶栏。 */
 body:has([data-phase="active"] > .dsh-reader) :is(#desktop-pet-root, #desktop-pet-stage) { display: none !important; }
-[data-phase]:has(> :is(.dsh-reader, .dsh-reader-original)) :is(header:has([data-fork-more]), .dsh-tavern-immersive-wake, [data-mobile-nav="chat-jump"]) {
+[data-phase]:has(> :is(.dsh-reader, .dsh-reader-original)) :is(header:has(.dsh-tavern-play-reader, [data-fork-more]), .dsh-tavern-immersive-wake, [data-mobile-nav="chat-jump"]) {
   display: none !important;
 }
 [data-phase]:has(> .dsh-reader:not([data-writing])) [data-composer-seat] { visibility: hidden; }
@@ -9294,14 +9307,14 @@ body:has([data-phase="active"] > .dsh-reader) :is(#desktop-pet-root, #desktop-pe
   display: flex; align-items: center; justify-content: space-between; flex-shrink: 0;
   color: var(--reader-sub); font-variant-numeric: tabular-nums; font-size: 13px;
 }
-:is(.dsh-reader, .dsh-reader-original) button {
+:is(.dsh-reader-top, .dsh-reader-foot, .dsh-reader-settings, .dsh-reader-original) button, .dsh-reader > button {
   appearance: none; background: transparent; border: 0; color: inherit; padding: 0 10px;
   font: inherit; min-width: 52px; min-height: 44px; border-radius: 10px; cursor: pointer;
 }
-:is(.dsh-reader, .dsh-reader-original) button:active, .dsh-reader-settings button[aria-pressed="true"] {
+:is(.dsh-reader-top, .dsh-reader-foot, .dsh-reader-settings, .dsh-reader-original) button:active, .dsh-reader > button:active, .dsh-reader-settings button[aria-pressed="true"] {
   color: var(--reader-accent); background: color-mix(in srgb, var(--reader-accent) 12%, transparent);
 }
-.dsh-reader button:disabled { opacity: .4; }
+.dsh-reader-foot button:disabled, .dsh-reader-settings button:disabled { opacity: .4; }
 .dsh-reader-foot button:first-child { font: 18px Georgia, serif; }
 .dsh-reader-foot button:last-child, .dsh-reader-original button:last-child, .dsh-reader-settings button:last-child:not([aria-pressed]) {
   color: var(--reader-accent); font-weight: 600;
@@ -9311,17 +9324,27 @@ body:has([data-phase="active"] > .dsh-reader) :is(#desktop-pet-root, #desktop-pe
   max-width: 44rem; width: 100%; margin: 0 auto;
 }
 .dsh-reader-sheet {
+  container-type: size;
   position: absolute; inset: 6px clamp(10px, 3.5vw, 26px) 0; overflow: clip;
   background: var(--reader-bg);
 }
 .dsh-reader-sheet.is-leaving { z-index: 0; pointer-events: none; }
-.dsh-reader-sheet article {
+.dsh-reader-sheet > article {
   width: 100%; height: 100%; column-count: 1; column-fill: auto; column-gap: 32px;
   line-height: 1.85; text-align: justify; white-space: pre-wrap; overflow-wrap: anywhere;
   orphans: 2; widows: 2; -webkit-text-size-adjust: none; text-size-adjust: none;
 }
-.dsh-reader-sheet p { margin: 0 0 .72em; padding: 0; font: inherit; color: inherit; }
-.dsh-reader-sheet p.is-player { color: var(--reader-accent); font-weight: 500; }
+.dsh-reader-sheet > article > p { margin: 0 0 .72em; padding: 0; font: inherit; color: inherit; }
+.dsh-reader-sheet > article > p.is-player { color: var(--reader-accent); font-weight: 500; }
+.dsh-reader-block {
+  break-inside: avoid; max-height: 100%; overflow: auto; overscroll-behavior: contain;
+  box-sizing: border-box; white-space: normal; text-align: start; line-height: normal;
+}
+.dsh-reader-block:not(:empty) { margin-bottom: .72em; }
+.dsh-reader-block :is(img, video) { max-width: 100%; height: auto; object-fit: contain; }
+@supports (height: 1cqh) {
+  .dsh-reader-block :is(img, video) { max-height: 90cqh; }
+}
 .dsh-reader-settings {
   position: absolute; inset: auto 0 0; z-index: 2; max-height: 100%; overflow-y: auto;
   box-sizing: border-box; padding: 8px 20px max(12px, var(--dsh-safe-bottom));

@@ -157,6 +157,7 @@ export function createPluginApiBridge({
   getListTavernSessions,
   getGuideQueue,
   setGuideQueue,
+  editGuideQueue,
   resolveDirectorGuideSection,
   notifyPluginTimeline,
 }) {
@@ -812,6 +813,7 @@ export function createPluginApiBridge({
     isControlledTool: name => getControlledToolNames().has(name),
     getGuideQueue,
     setGuideQueue,
+    editGuideQueue,
     resolveDirectorGuideSection,
     skills: tavernSkills,
     addSkillRoot: addPluginSkillRoot,

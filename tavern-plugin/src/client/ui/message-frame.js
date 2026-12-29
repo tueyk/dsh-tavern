@@ -26,20 +26,23 @@
             if (typeof exit !== "function" || !nativeFullscreenElement(doc)) return Promise.resolve();
             return Promise.resolve(exit.call(doc)).catch(function () {});
         }
-        function installMobileImmersiveBars(root, header) {
+        function installMobileImmersiveBars(root, header, startShown) {
             const doc = root.ownerDocument;
             const wake = doc.createElement("button");
             wake.type = "button";
             wake.className = "dsh-tavern-immersive-wake";
-            const label = globalThis.__dshTavernT?.("messageFrame.showBars") ?? "轻点框内任意位置，唤回工具栏";
+            const label = globalThis.__dshTavernT?.("messageFrame.showBars") ?? "轻点底部，唤回工具栏";
             wake.setAttribute("aria-label", label);
-            wake.textContent = label;
-            // 教学层放在滚动容器内，框内起手也能滑动，轻点则不会误触下方的操作。
+            let hintTimer;
+            // 提示放在滚动容器内，从底部起手也能滑动。淡出后让楼层操作重新接收点击。
             const guide = doc.createElement("div");
             guide.className = "dsh-tavern-immersive-guide";
-            const scroller = root.querySelector("[data-conversation-scroll]");
-            if (scroller) scroller.appendChild(guide);
-            (scroller ? guide : root).appendChild(wake);
+            if (!startShown) {
+                wake.setAttribute("data-hint", "");
+                hintTimer = setTimeout(() => wake.removeAttribute("data-hint"), 2600);
+                root.querySelector("[data-conversation-scroll]")?.appendChild(guide);
+            }
+            (guide.isConnected ? guide : root).appendChild(wake);
 
             function showBars(show) {
                 // 保持阅读位置。读到末尾时跟随输入栏，否则抵消顶栏改变带来的正文位移。
@@ -76,7 +79,8 @@
                     root.appendChild(wake);
                     guide.remove();
                 }
-                wake.textContent = "";
+                clearTimeout(hintTimer);
+                wake.removeAttribute("data-hint");
                 showBars(true);
                 slideContents(header, -32);
                 const seat = root.querySelector("[data-composer-seat]");
@@ -94,7 +98,7 @@
                     target.closest('button, a, input, textarea, select, label, summary, [contenteditable], [role="button"], [role="link"], [role="menu"], [role="dialog"], [data-composer-seat], img, video, audio, iframe')) return;
                 if (wake.hidden) showBars(false);
                 else {
-                    // 用提示框本身的范围接收轻点，滚动和楼层操作仍由正文处理。
+                    // 提示消失后仍按相同的底部范围唤回工具栏。
                     const box = wake.getBoundingClientRect();
                     if (event.clientY >= box.top && event.clientY <= box.bottom) reveal();
                 }
@@ -102,8 +106,9 @@
             wake.addEventListener("click", reveal);
             doc.defaultView.addEventListener("pointerdown", onPointerDown, true);
             root.addEventListener("click", onClick);
-            showBars(false);
+            showBars(startShown);
             return function () {
+                clearTimeout(hintTimer);
                 doc.defaultView.removeEventListener("pointerdown", onPointerDown, true);
                 root.removeEventListener("click", onClick);
                 wake.remove();
@@ -120,15 +125,22 @@
             const root = header.closest?.("[data-phase]");
             const mobile = view?.matchMedia?.(TAVERN_MOBILE_QUERY);
             let removeBars = null;
+            let keepBarsShown = false;
+            const tabs = view?.MutationObserver && new view.MutationObserver(syncBars);
             let disposed = false, intent = 0;
             function isOn() {
                 return !!nativeFullscreenElement(doc) || !!(htmlClass && htmlClass.contains("dsh-tavern-play-fullscreen"));
             }
             function syncBars() {
                 const on = htmlClass?.contains("dsh-tavern-play-fullscreen");
-                const useBars = on && root && (mobile?.matches || view?.DshTavernNative);
-                header.classList?.toggle("dsh-tavern-immersive-header", on && !useBars);
-                if (useBars) removeBars ??= installMobileImmersiveBars(root, header);
+                // 对话固定在首位，只有一个视图时没有标签行。轨迹等视图也在正文滚动容器内，
+                // 点击记录不能收起返回入口，切回对话时也保留刚才的顶栏。
+                const chat = header.querySelector?.('[data-conversation-tabs] button[role="tab"]');
+                const immersive = on && chat?.getAttribute("aria-selected") !== "false";
+                if (!immersive) keepBarsShown = on;
+                const useBars = immersive && root && (mobile?.matches || view?.DshTavernNative);
+                header.classList?.toggle("dsh-tavern-immersive-header", immersive && !useBars);
+                if (useBars) removeBars ??= installMobileImmersiveBars(root, header, keepBarsShown);
                 else if (removeBars) {
                     removeBars();
                     removeBars = null;
@@ -136,6 +148,8 @@
             }
             function setOn(on) {
                 if (htmlClass) htmlClass.toggle("dsh-tavern-play-fullscreen", on);
+                if (on) tabs?.observe(header, { subtree: true, childList: true, attributes: true, attributeFilter: ["aria-selected"] });
+                else tabs?.disconnect();
                 syncBars();
             }
             function enter() {
@@ -614,7 +628,7 @@
 			return parts.map(function (part, index) {
 				if (part.kind === "markdown") {
 					const partKey = "markdown:" + String(markdownOrdinal++);
-					const renderMarkdown = function (text, key, offset = 0) { return h(bubblePublicationType(), { key: key, sessionId: options.sessionId, voiceScope: String(options.turn) + ":" + index + (offset ? ":plugin:" + key : ""), stageSource: options.forkStageSource, stageParaBase: parts.slice(0, index).reduce((n, part) => n + (part.kind === "markdown" ? galParagraphCount(part.text) : 0), 0), stageParaOffset: pluginTextPosition(part.text, offset), interrupted: options.interrupted, voiceAuto: options.voiceAuto, text: text, streaming: options.streaming, labels: tavernMarkdownLabels(options.codeLabels), codeLabels: options.codeLabels, fileMentions: options.mentions }); };
+					const renderMarkdown = options.renderMarkdown || function (text, key, offset = 0) { return h(bubblePublicationType(), { key: key, sessionId: options.sessionId, voiceScope: String(options.turn) + ":" + index + (offset ? ":plugin:" + key : ""), stageSource: options.forkStageSource, stageParaBase: parts.slice(0, index).reduce((n, part) => n + (part.kind === "markdown" ? galParagraphCount(part.text) : 0), 0), stageParaOffset: pluginTextPosition(part.text, offset), interrupted: options.interrupted, voiceAuto: options.voiceAuto, text: text, streaming: options.streaming, labels: tavernMarkdownLabels(options.codeLabels), codeLabels: options.codeLabels, fileMentions: options.mentions }); };
 					const scripted = Boolean(options.scriptLayer && !options.streaming);
 					const markdown = options.plugin ? options.plugin.render(String(part.text || ""), index, renderMarkdown, scripted) : renderMarkdown(String(part.text || ""), options.scriptLayer ? index : partKey);
 					if (options.scriptLayer) {
