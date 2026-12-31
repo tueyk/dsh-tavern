@@ -291,10 +291,7 @@ export function createMvuSettlementTransactions({ resolveChat, resolveSettlement
       // Consume the same eligible prior floor in the official browser runtime.
       // An explicit -1 preserves the current-floor fallback without rescanning.
       const args = variableEdit ? [messageId, command]
-        : [messageId, {
-            ...(useCurrentVariables ? { useCurrentVariables: true } : { dshPreviousMvuMessageId: priorId }),
-            dshSkipExtraModel: true
-          }]
+        : [messageId, useCurrentVariables ? { useCurrentVariables: true } : { dshPreviousMvuMessageId: priorId }]
       const dispatched = await scriptDispatch.dispatch(sessionId, variableEdit ? 'DSH_VARIABLE_EDIT' : 'MESSAGE_RECEIVED', args, eventContext, {
         eventId: transaction.eventId, signal: input.signal, lifecycleRevision: expectedLifecycleRevision,
         ...(lazy ? { contextForBaseline: executionContext } : {})
@@ -315,7 +312,7 @@ export function createMvuSettlementTransactions({ resolveChat, resolveSettlement
             mutations: transaction.mutations,
             sandboxWarnings: summarizeSandboxWarnings(dispatched.diagnostics)
           })
-          return { updated: false, rejected: true, failureStage: 'runtime', retryable: transaction.externalEffects !== true, retryAfterMs: MVU_RETRY_AFTER_MS,
+          return { updated: false, rejected: true, retryable: transaction.externalEffects !== true, retryAfterMs: MVU_RETRY_AFTER_MS,
             validation, diagnostics: dispatched.diagnostics || [], context: await fullContext(current) }
         }
         if (dispatched.timedOut === true) throw new Error('MVU 脚本执行回执超时，本轮结算未确认完成，请重试结算')
@@ -352,7 +349,7 @@ export function createMvuSettlementTransactions({ resolveChat, resolveSettlement
           sandboxWarnings: summarizeSandboxWarnings(dispatched.diagnostics)
         })
         return {
-          updated: false, rejected: true, failureStage: 'validation', retryable: transaction.externalEffects !== true, retryAfterMs: MVU_RETRY_AFTER_MS,
+          updated: false, rejected: true, retryable: transaction.externalEffects !== true, retryAfterMs: MVU_RETRY_AFTER_MS,
           validation, diagnostics: dispatched.diagnostics || [], context: await fullContext(current)
         }
       }

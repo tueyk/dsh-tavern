@@ -1,5 +1,4 @@
 import { promptSection } from './prompt-section.js'
-import { guideEntryEnabled } from './guide-content.js'
 
 const GUIDE_HEADER = 'High priority:\n'
 
@@ -63,7 +62,6 @@ export function buildGuideRequest({ stage = 'body', chat, turn, storyTurn, befor
 export function manualGuideEntries(chat) {
   if (!Array.isArray(chat?.guides)) return []
   return chat.guides
-    .filter(item => guideEntryEnabled(item))
     .map(item => str(typeof item === 'string' ? item : item?.text).trim())
     .filter(Boolean)
     .map(text => ({ text, source: 'manual' }))

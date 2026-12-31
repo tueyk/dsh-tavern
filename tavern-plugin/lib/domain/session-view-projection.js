@@ -21,7 +21,6 @@ import { userInputEditsOf } from './input-floor.js'
 import { inputEventForTurn, inputKind, isFailedTurnEnd, isNewTurnInput } from './session-turn-input.js'
 import { sessionEvents } from './session-events.js'
 import { normalizeAvatarUrl } from './avatar-macros.js'
-import { normalizeGuideList } from './guide-content.js'
 
 // Read inputs for the status/body/Helper projection, not director or playback archives.
 // Keep authored Helper plugin data and variables intact; scripts consume those verbatim.
@@ -320,7 +319,7 @@ export function createSessionViewProjection({
       // The automatic card reload, shown until the next turn.
       cardAutoReload: chat.cardAutoReload && Number(chat.cardAutoReload.turn) === latestStoryTurn ? { at: chat.cardAutoReload.at } : null,
       statusBarPlacement: runtimeSettings.defaultPlaySettings?.statusBarPlacement === 'body' ? 'body' : 'sidebar',
-      guides: normalizeGuideList(chat.guides, { scope: 'local' }),
+      guides: Array.isArray(chat.guides) ? chat.guides : [],
       debugTurns,
       // Stable round ids in save-floor order. Clients derive display ordinals and
       // distances from this list; no saved turn or native mapping is rewritten.
@@ -652,7 +651,7 @@ export function createSessionViewProjection({
     const next = Object.assign({}, previous, volatileFields, {
       playerName: str(chat.macroState?.userName).trim() || '你',
       playerPersona: chat.playerPersona || null,
-      guides: normalizeGuideList(chat.guides, { scope: 'local' }),
+      guides: Array.isArray(chat.guides) ? chat.guides : [],
       ...latestTurnFields(chat)
     })
     // The banner lasts until the next turn: recompute it from the new latest turn.

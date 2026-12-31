@@ -7,7 +7,7 @@ export const OFFICIAL_MVU_VERSION = Object.freeze({
   repository: 'https://github.com/MagicalAstrogy/MagVarUpdate',
   commit: '0a730cd4a9b99689d1135a49b542c780b977c24c',
   upstreamBundleSha256: '3b510787a95c7a51523dcbbb2beff5f13b3bd069abf973dec1fdb1f21eeea61f',
-  bundleSha256: 'ff1cf4c1b2368b2956d04c3cb062768189255a4d97cf690260963e06ea348899',
+  bundleSha256: '689b6e5ee3a1fd2a64bd961b7821fe9f325651a1c3ca89de5d94f584a25f82b1',
   assetUrl: '/api/dsh-tavern/vendor/magvarupdate/bundle.js'
 })
 

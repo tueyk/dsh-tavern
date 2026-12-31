@@ -25,9 +25,6 @@ The deterministic host build applies these adaptations:
   completes the missing schema, with each opening swipe keeping its own values.
 - uses the prior floor selected by host settlement when no frozen snapshot is
   supplied. With no eligible prior floor, it falls back to the current snapshot.
-- lets a host structured settlement opt out of extra-model parsing for its own
-  `MESSAGE_RECEIVED` dispatch while keeping the card's configured update mode
-  for ordinary messages.
 
 - disables ST JSONL variable compaction, its legacy prompt, manual cleanup button,
   and enable controls; historical snapshots remain available for rollback and

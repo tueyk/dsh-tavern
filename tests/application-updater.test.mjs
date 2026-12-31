@@ -10,7 +10,6 @@ import { EventEmitter, once } from 'node:events'
 import test, { beforeEach, afterEach, mock } from 'node:test'
 
 import { createApplicationUpdater as createUpdater } from '../tavern-plugin/lib/application-updater.js'
-import { DEV_RUNTIME_MARKER_FILE } from '../bin/dev-runtime-marker.mjs'
 
 // Never let fixtures accidentally consume a real release. Local HTTP fixtures
 // still exercise the production fetch path; every other request fails the test,
@@ -68,73 +67,6 @@ test('Next 插件分发将更新交给宿主，忽略同一数据目录的旧更
   assert.deepEqual(await updater.check(), status)
   await assert.rejects(updater.start(), /酒馆启动器/)
   await assert.rejects(updater.cancel(), /DSH NEXT 插件管理/)
-})
-
-test('dev-sync 运行标记用于显示和更新比较，安装基线仍归离线包与更新器', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'update-dev-runtime-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const sourceRoot = path.join(root, 'app'), dataRoot = path.join(root, 'data')
-  await mkdir(sourceRoot, { recursive: true })
-  await mkdir(dataRoot, { recursive: true })
-  const base = '1'.repeat(40), dev = '2'.repeat(40), newer = '3'.repeat(40)
-  const pkg = JSON.stringify({ version: '3.7.0' })
-  await writeFile(path.join(sourceRoot, 'package.json'), pkg)
-  await writeFile(path.join(sourceRoot, 'dsh-tavern-runtime.json'), JSON.stringify({
-    version: '3.7.0', revision: base, releaseSequence: 12,
-    files: [{ path: 'package.json', sha256: createHash('sha256').update(pkg).digest('hex'), size: Buffer.byteLength(pkg) }],
-  }))
-  await writeFile(path.join(sourceRoot, '.dsh-tavern-release.json'), JSON.stringify({ commit: base }))
-  await writeFile(path.join(sourceRoot, DEV_RUNTIME_MARKER_FILE), JSON.stringify({
-    commit: dev, dirty: true, basedOnRelease: base, syncedAt: '2026-12-24T00:00:00.000Z',
-  }))
-  const make = () => createApplicationUpdater({ dataRoot, sourceRoot, dshHome: dataRoot, runtimeHost: 'cli' })
-
-  let status = await make().status()
-  assert.equal(status.currentCommit, base)
-  assert.equal(status.runningCommit, undefined, 'a verified installed tree keeps its own identity')
-
-  await writeFile(path.join(sourceRoot, 'package.json'), JSON.stringify({ version: '3.7.0' }, null, 2))
-  status = await make().status()
-  assert.equal(status.currentCommit, base, 'installed baseline stays available for package identity')
-  assert.equal(status.runningCommit, dev)
-  assert.equal(status.runningDirty, true)
-
-  await writeFile(path.join(dataRoot, 'update-status.json'), JSON.stringify({
-    phase: 'update-available', host: 'cli', checkPolicy: 6, checkedForCommit: base, latestCommit: newer,
-  }))
-  status = await make().status()
-  assert.equal(status.phase, 'idle', 'a persisted prompt tied to the old baseline is invalidated')
-  assert.equal(status.runningCommit, dev)
-
-  const compared = []
-  const manifest = {
-    version: '3.7.0', revision: newer, releaseSequence: 99,
-    files: [{ path: 'package.json', sha256: '0'.repeat(64), size: 1 }],
-  }
-  const checking = createApplicationUpdater({
-    dataRoot, sourceRoot, dshHome: dataRoot, runtimeHost: 'cli',
-    fetchGithubManifest: async () => manifest,
-    compareCommits: async (current, latest) => {
-      compared.push([current, latest])
-      return current === dev && latest === newer ? 'behind' : 'ahead'
-    },
-  })
-  const checked = await checking.check()
-  assert.deepEqual(compared[0], [dev, newer], 'comparison uses the running commit behind the overlay')
-  assert.equal(checked.phase, 'up-to-date', 'a locally ahead dev commit does not advertise an older release')
-  assert.equal(checked.checkedForCommit, dev)
-  assert.equal(checked.currentCommit, base)
-  assert.equal(checked.latestCommit, newer)
-  assert.equal(checked.runningCommit, dev)
-  assert.equal(checked.runningDirty, true)
-  const started = await checking.start()
-  assert.equal(started.phase, 'up-to-date')
-  assert.equal(started.runningCommit, dev)
-
-  await writeFile(path.join(sourceRoot, '.dsh-tavern-release.json'), JSON.stringify({ commit: newer }))
-  status = await make().status()
-  assert.equal(status.currentCommit, newer)
-  assert.equal(status.runningCommit, undefined, 'a marker from an older release baseline is ignored')
 })
 
 test('桌面安装完成只在旧运行时要求重启，重启后解除提示', async t => {
@@ -738,21 +670,15 @@ test('Windows 原生更新提前提示独立后台，不改变可更新状态，
   assert.equal(launchArgs[launchArgs.indexOf('--desktop-pids') + 1], '125,126')
 })
 
-test('自维护 APK 通道关闭官方应用内更新、检查提示与离线包更新', async () => {
+test('APK 整体分发时不启动应用内更新，提示在启动页更新；检查更新照常', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-tavern-apk-'))
   try {
     let spawned = false
     const updater = createApplicationUpdater({ dataRoot: path.join(root, 'data'), sourceRoot: root, runtimeHost: 'cli', updateChannel: 'apk',
       ...verifiedUpdate, spawnProcess() { spawned = true; throw new Error('must not spawn') } })
-    await assert.rejects(updater.start(), /自维护构建.*官方应用内更新与源码热更新已关闭/)
-    await assert.rejects(updater.startOffline('/nonexistent'), /自维护构建/)
-    await assert.rejects(updater.inspectOffline('/nonexistent'), /自维护构建/)
+    await assert.rejects(updater.start(), /启动页.*检查更新.*存档和设置会保留/)
     assert.equal(spawned, false)
-    const checked = await updater.check()
-    assert.equal(checked.inAppUpdateDisabled, true)
-    assert.equal(checked.updateAvailable, false)
-    assert.ok(['idle', 'up-to-date'].includes(checked.phase))
-    assert.match(checked.checkWarning, /官方应用内更新与源码热更新已关闭/)
+    assert.ok(['update-available', 'up-to-date'].includes((await updater.check()).phase))
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
@@ -841,39 +767,4 @@ test('setUpdateSource persists preference, github mode skips CDN and forwards --
   assert.ok(spawnedArgs.includes('--source'))
   assert.equal(spawnedArgs[spawnedArgs.indexOf('--source') + 1], 'github')
   assert.equal(spawnedEnv.DSH_TAVERN_UPDATE_SOURCE, 'github')
-})
-
-test('setUpdateChannel persists main/test beside updateSource, rechecks, and forwards the channel to the installer', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'dsh-tavern-update-channel-'))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const dataRoot = path.join(root, 'data')
-  const latestCommit = 'b'.repeat(40)
-  const manifest = { ...publication(latestCommit), releaseSequence: 999 }
-  let spawnedArgs = null
-  let spawnedEnv = null
-  let fetches = 0
-  const updater = createApplicationUpdater({
-    dataRoot, sourceRoot: root, dshHome: root, runtimeHost: 'cli', ...verifiedUpdate,
-    fetchGithubManifest: async () => { fetches += 1; return manifest },
-    spawnProcess(_cmd, args, options) {
-      spawnedArgs = args
-      spawnedEnv = options.env
-      const child = new EventEmitter()
-      child.unref = () => {}
-      queueMicrotask(() => child.emit('spawn'))
-      return child
-    },
-  })
-  assert.equal((await updater.status()).releaseChannel, 'main')
-  await updater.setUpdateSource('github')
-  const checked = await updater.setUpdateChannel('test')
-  assert.equal(checked.releaseChannel, 'test')
-  assert.equal(checked.phase, 'update-available')
-  assert.equal(fetches, 1, '切换通道后立即按新通道重新检查')
-  const saved = JSON.parse(await readFile(path.join(dataRoot, 'update-config.json'), 'utf8'))
-  assert.deepEqual(saved, { updateSource: 'github', releaseChannel: 'test' })
-  await updater.start()
-  assert.equal(spawnedEnv.DSH_TAVERN_RELEASE_CHANNEL, 'test')
-  assert.equal(spawnedArgs.includes('--source'), true)
-  await assert.rejects(updater.setUpdateChannel('nightly'), /不支持的更新通道/)
 })

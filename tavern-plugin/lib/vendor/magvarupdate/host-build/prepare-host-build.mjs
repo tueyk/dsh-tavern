@@ -158,7 +158,7 @@ receivedSource = replaceExactlyOnce(receivedSource,
   'import the Host-private execution record type')
 receivedSource = replaceExactlyOnce(receivedSource,
   '{ force = false }: { force?: boolean } = {}',
-  '{ force = false, useCurrentVariables = false, dshPreviousMvuMessageId, dshSkipExtraModel = false }: { force?: boolean; useCurrentVariables?: boolean; dshPreviousMvuMessageId?: number; dshSkipExtraModel?: boolean } = {},\n    execution?: HostMvuExecution',
+  '{ force = false, useCurrentVariables = false, dshPreviousMvuMessageId }: { force?: boolean; useCurrentVariables?: boolean; dshPreviousMvuMessageId?: number } = {},\n    execution?: HostMvuExecution',
   'accept the host settlement baseline option')
 for (const indent of ['        ', '    ']) {
   receivedSource = replaceExactlyOnce(receivedSource,
@@ -166,13 +166,6 @@ for (const indent of ['        ', '    ']) {
     `\n${indent}await handleVariablesInMessage(message_id, useCurrentVariables, dshPreviousMvuMessageId, execution);`,
     'pass the host baseline option to variable processing')
 }
-receivedSource = replaceExactlyOnce(receivedSource,
-`    if (
-        store.effective_settings.更新方式 === '随AI输出' ||`,
-`    if (
-        dshSkipExtraModel ||
-        store.effective_settings.更新方式 === '随AI输出' ||`,
-  'let host structured settlements skip extra-model parsing')
 await writeFile(receivedPath, receivedSource)
 
 const variablesPath = path.join(root, 'src/function/update_variables.ts')

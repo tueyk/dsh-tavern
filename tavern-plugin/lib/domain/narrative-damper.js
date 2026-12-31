@@ -1,7 +1,6 @@
 import {decisionSlotForPlugin} from './decision-slots.js'
 import { createHash } from 'node:crypto'
 import { currentVariableSnapshot } from './read-variables.js'
-import { guideEntryEnabled } from './guide-content.js'
 
 const str = value => typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))
 const isPlain = value => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -913,9 +912,8 @@ export function buildJudgeMaterial({ chat, card, userText, stateSnapshot, config
     card?.description ? `核心设定：${expand(card.description).slice(0, 700)}` : '',
     card?.personality ? `性格特征：${expand(card.personality).slice(0, 350)}` : ''
   ].filter(Boolean).join('\n')
-  const activeGuides = Array.isArray(chat?.guides) ? chat.guides.filter(guideEntryEnabled) : []
-  const guides = activeGuides.length
-    ? '【本局指导 Guide】' + activeGuides.map(g => expand(g?.text ?? g)).filter(Boolean).join('；').slice(0, 400) : ''
+  const guides = Array.isArray(chat?.guides) && chat.guides.length
+    ? '【本局指导 Guide】' + chat.guides.map(g => expand(g?.text ?? g)).filter(Boolean).join('；').slice(0, 400) : ''
   const expandedPosture = expand(str(chat?.posture).trim())
   const inputHeader = isAuthor
     ? '【本轮续写输入（作者视角，可落笔任意角色）】'

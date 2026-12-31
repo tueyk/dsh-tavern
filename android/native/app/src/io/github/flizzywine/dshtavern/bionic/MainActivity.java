@@ -112,9 +112,7 @@ public final class MainActivity extends Activity {
     private boolean performanceSampling;
     private Insets lastLauncherPadding = Insets.NONE;
     private volatile SessionNotifier.Diagnostics notifyDiagCache;
-    private final Runnable deferredApkCheck = () -> {
-        sendApkCheck(false);
-    };
+    private final Runnable deferredApkCheck = () -> send(TavernService.ACTION_APK_CHECK);
     private final ThermalMonitor.Listener thermalListener = (throttled, status) -> {
         if (nativeBridge != null) nativeBridge.pushThermalState(throttled, status);
         if (activityStarted && !TavernService.uiWebVisible) {
@@ -128,11 +126,6 @@ public final class MainActivity extends Activity {
 
     private void send(String action) {
         startForegroundService(TavernService.intent(this, action));
-    }
-
-    private void sendApkCheck(boolean force) {
-        startForegroundService(TavernService.intent(this, TavernService.ACTION_APK_CHECK)
-                .putExtra(TavernService.EXTRA_APK_CHECK_FORCE, force));
     }
 
     @Override
@@ -567,9 +560,7 @@ public final class MainActivity extends Activity {
         startStop = segment(track, "停止", v -> send("running".equals(TavernService.phase) || "starting".equals(TavernService.phase)
                 || "preparing".equals(TavernService.phase) ? TavernService.ACTION_STOP : TavernService.ACTION_START));
 
-        heading(c, TavernService.SELF_HOSTED_BUILD
-                ? "更新（" + ("test".equals(TavernService.updateChannel(this)) ? "测试通道 test" : "稳定通道 main") + "）"
-                : "更新");
+        heading(c, "更新");
         LinearLayout updates = card(c, 0);
         updateStatusRow = row(updates, 0);
         updateStatusDot = new View(this);
@@ -590,8 +581,7 @@ public final class MainActivity extends Activity {
         check = secondary(updateButtonsRow, "检查更新", false, v -> {
             TavernService.updateState = "checking";
             TavernService.updateMessage = "正在检查更新";
-            if (TavernService.SELF_HOSTED_BUILD) sendApkCheck(true);
-            else send(TavernService.ACTION_CHECK);
+            send(TavernService.ACTION_CHECK);
             render();
         });
         updateAction = secondary(updateButtonsRow, "立即更新", true, v -> onUpdateAction());
@@ -729,13 +719,11 @@ public final class MainActivity extends Activity {
         rescueHint.setText("不用启动酒馆也能按板块或具体条目导出存档、人物卡、世界书和设置（.dshtransfer，不含 API key），流式写盘防内存溢出；程序损坏时支持原始数据兜底。");
         rescueHint.setPadding(dp(4), 0, dp(4), dp(10));
         divider(advanced);
-        if (!TavernService.SELF_HOSTED_BUILD) {
-            listRow(advanced, "DSH 运行环境", INK, v -> startRuntimeList());
-            runtimeHint = label(advanced, 12, MUTED, false);
-            runtimeHint.setText("切换不同版本的内置 DSH 运行时（按需下载，已下载版本支持离线切回，覆盖安装新版安装包时自动保留兼容的已选版本）。");
-            runtimeHint.setPadding(dp(4), 0, dp(4), dp(10));
-            divider(advanced);
-        }
+        listRow(advanced, "DSH 运行环境", INK, v -> startRuntimeList());
+        runtimeHint = label(advanced, 12, MUTED, false);
+        runtimeHint.setText("切换不同版本的内置 DSH 运行时（按需下载，已下载版本支持离线切回，覆盖安装新版安装包时自动保留兼容的已选版本）。");
+        runtimeHint.setPadding(dp(4), 0, dp(4), dp(10));
+        divider(advanced);
         listRow(advanced, "性能基准测试（TEST_LOOP）", INK, v -> confirmBenchmark());
         TextView benchHint = label(advanced, 12, MUTED, false);
         benchHint.setText("临时切换到内置固定输出模型（不连外网），自动选卡、发一条消息并采样流式渲染与滚动帧间隔；测完恢复原模型配置。结果写入应用文件目录，用于 Firebase Test Lab Game Loop 测试。");
@@ -1177,17 +1165,7 @@ public final class MainActivity extends Activity {
         restart.setEnabled("running".equals(phase) || "failed".equals(phase) || "stopped".equals(phase));
 
         String msg = TavernService.updateMessage;
-        if ("disabled".equals(us)) {
-            show(updateStatusRow, false);
-            set(updateText, msg.isEmpty() ? "此版本为自维护构建，官方更新已关闭。" : msg);
-            if (updateText.getCurrentTextColor() != MUTED) updateText.setTextColor(MUTED);
-            if (updateText.getPaddingLeft() != 0 || updateText.getPaddingTop() != 0) {
-                updateText.setPadding(0, 0, 0, 0);
-            }
-            show(updateText, true);
-            show(updateBar, false);
-            show(updateButtonsRow, false);
-        } else if (updateBusy) {
+        if (updateBusy) {
             String busyTitle = "checking".equals(us) ? "正在检查更新"
                     : "downloading".equals(us) ? "正在下载更新"
                     : "installing".equals(us) ? "正在安装更新"

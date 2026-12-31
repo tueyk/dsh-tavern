@@ -9,7 +9,6 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { createUpdateState } from '../../bin/update-state.mjs'
-import { DEV_RUNTIME_MARKER_FILE, normalizeDevRuntimeMarker } from '../../bin/dev-runtime-marker.mjs'
 import { recoverAbandonedInstallation } from '../../bin/installation-process.mjs'
 import { readInstallationReceipt } from '../../bin/installation-receipt.mjs'
 import { findStandaloneDesktopService } from '../../bin/desktop-update-preflight.mjs'
@@ -27,45 +26,19 @@ const UPDATE_CONFIG_FILE = 'update-config.json'
 const CHECKED_MANIFEST_FILE = 'checked-manifest.json'
 const RELEASE_FILE = '.dsh-tavern-release.json'
 const UPDATE_SOURCES = new Set(['auto', 'github', 'cdn'])
-const RELEASE_REPOSITORY = 'tueyk/dsh-tavern'
-const RELEASE_CHANNELS = new Set(['main', 'test'])
-const DEFAULT_RELEASE_CHANNEL = 'main'
 const RUNNING_TIMEOUT_MS = 15 * 60 * 1000
 // Present stalled progress separately from proof that the installation stopped.
 const ORPHAN_RECORD_MS = 60 * 60 * 1000
-const COMPARE_URL = `https://api.github.com/repos/${RELEASE_REPOSITORY}/compare`
+const COMPARE_URL = 'https://api.github.com/repos/flizzywine/dsh-tavern/compare'
 const execFileAsync = promisify(execFile)
 const UPDATE_CHECK_POLICY = 6
 const BUSY_PHASES = new Set(['running', 'cancelling', 'blocked'])
+const CDN_METADATA_URL = 'https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/dsh-tavern-runtime.json'
 const JSDELIVR_HOSTS = ['cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net']
+const GITHUB_MANIFEST_URL = 'https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-archive-main/dsh-tavern-runtime.json'
 const RUNTIME_FILES = new Set(['package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'cordis.patch.yml', 'install.ps1', 'install.sh'])
 const RUNTIME_DIRECTORIES = ['android/', 'bin/', 'config/', 'presets/', 'tavern-plugin/', 'patches/']
 const RUNTIME_COMPARE_BATCH_SIZE = 8
-
-function comparisonCommitOf(identity) {
-  return String(identity?.runningCommit || identity?.currentCommit || '').toLowerCase()
-}
-
-function runningIdentityFields(identity) {
-  return identity?.runningCommit
-    ? { runningCommit: identity.runningCommit, runningDirty: identity.runningDirty === true }
-    : {}
-}
-
-function normalizeReleaseChannel(value) {
-  const channel = String(value ?? '').trim().toLowerCase()
-  return RELEASE_CHANNELS.has(channel) ? channel : ''
-}
-
-function releaseManifestUrls(channel) {
-  const branch = normalizeReleaseChannel(channel) || DEFAULT_RELEASE_CHANNEL
-  const ref = `runtime-archive-${branch}`
-  return {
-    compare: COMPARE_URL,
-    cdn: `https://cdn.jsdelivr.net/gh/${RELEASE_REPOSITORY}@${ref}/dsh-tavern-runtime.json`,
-    github: `https://raw.githubusercontent.com/${RELEASE_REPOSITORY}/${ref}/dsh-tavern-runtime.json`,
-  }
-}
 
 async function localCommitRelation(root, current, latest) {
   const ancestor = async (base, head) => {
@@ -138,24 +111,6 @@ async function readRuntimeMetadata(sourceRoot) {
   }
 }
 
-async function readReleaseCommit(sourceRoot) {
-  try {
-    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
-    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
-    return /^[0-9a-f]{40}$/i.test(commit) ? commit.toLowerCase() : ''
-  } catch {
-    return ''
-  }
-}
-
-async function readDevRuntimeMarker(sourceRoot) {
-  try {
-    return normalizeDevRuntimeMarker(JSON.parse(await readFile(path.join(sourceRoot, DEV_RUNTIME_MARKER_FILE), 'utf8')))
-  } catch {
-    return null
-  }
-}
-
 async function readVerifiedRuntimeMetadata(sourceRoot) {
   const compared = await readRuntimeMetadata(sourceRoot)
   return compared?.matches ? compared : null
@@ -190,8 +145,13 @@ async function readRecordedCommit(sourceRoot, dshHome, comparedRuntime) {
     ? await readVerifiedRuntimeMetadata(sourceRoot)
     : comparedRuntime?.matches ? comparedRuntime : null
   if (runtimeMetadata) return runtimeMetadata.revision
-  const releaseCommit = await readReleaseCommit(sourceRoot)
-  if (releaseCommit) return releaseCommit
+  try {
+    const content = await readFile(path.join(sourceRoot, RELEASE_FILE), 'utf8')
+    const commit = String(JSON.parse(content.replace(/^\uFEFF/, ''))?.commit || '')
+    if (/^[0-9a-f]{40}$/i.test(commit)) return commit
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
   try {
     let gitRoot = path.join(sourceRoot, '.git')
     if ((await stat(gitRoot)).isFile()) {
@@ -287,25 +247,13 @@ export function createApplicationUpdater(options) {
     }
   }
   const updateConfigPath = path.join(dataRoot, UPDATE_CONFIG_FILE)
-  function readUpdateConfig() {
+  function readConfiguredUpdateSource() {
     try {
       const saved = JSON.parse(readFileSync(updateConfigPath, 'utf8'))
-      return saved !== null && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
-    } catch {
-      return {}
-    }
-  }
-  function writeUpdateConfig(patch) {
-    const next = { ...readUpdateConfig(), ...patch }
-    mkdirSync(dataRoot, { recursive: true })
-    const temporary = `${updateConfigPath}.${process.pid}.${randomUUID()}.tmp`
-    writeFileSync(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 })
-    renameSync(temporary, updateConfigPath)
-    return next
-  }
-  function readConfiguredUpdateSource() {
-    const value = String(readUpdateConfig().updateSource || '').trim().toLowerCase()
-    return UPDATE_SOURCES.has(value) ? value : ''
+      const value = String(saved?.updateSource || '').trim().toLowerCase()
+      if (UPDATE_SOURCES.has(value)) return value
+    } catch {}
+    return ''
   }
   function resolveUpdateSource(override) {
     const explicit = String(override || '').trim().toLowerCase()
@@ -317,39 +265,23 @@ export function createApplicationUpdater(options) {
   function persistUpdateSource(source) {
     const normalized = String(source || '').trim().toLowerCase()
     if (!UPDATE_SOURCES.has(normalized)) throw new Error(`不支持的更新源：${source}（可选：auto、github、cdn）`)
-    writeUpdateConfig({ updateSource: normalized })
-    return normalized
-  }
-  function readConfiguredReleaseChannel() {
-    return normalizeReleaseChannel(readUpdateConfig().releaseChannel)
-  }
-  function resolveReleaseChannel(override) {
-    return normalizeReleaseChannel(override)
-      || readConfiguredReleaseChannel()
-      || normalizeReleaseChannel(options.releaseChannel ?? process.env.DSH_TAVERN_RELEASE_CHANNEL)
-      || DEFAULT_RELEASE_CHANNEL
-  }
-  function persistReleaseChannel(channel) {
-    const normalized = normalizeReleaseChannel(channel)
-    if (!normalized) throw new Error(`不支持的更新通道：${channel}（可选：main、test）`)
-    writeUpdateConfig({ releaseChannel: normalized })
+    mkdirSync(dataRoot, { recursive: true })
+    const temporary = `${updateConfigPath}.${process.pid}.${randomUUID()}.tmp`
+    writeFileSync(temporary, `${JSON.stringify({ updateSource: normalized }, null, 2)}\n`, { mode: 0o600 })
+    renameSync(temporary, updateConfigPath)
     return normalized
   }
   const customManifestFetchers = Boolean(options.fetchGithubManifest || options.fetchCdnMetadata || options.githubMetadataUrl || options.cdnMetadataUrl || process.env.DSH_TAVERN_GITHUB_METADATA_URL || process.env.DSH_TAVERN_CDN_METADATA_URL)
-  const customGithubManifest = options.fetchGithubManifest || null
-  async function fetchGithubManifest(signal, channel = resolveReleaseChannel()) {
-    if (customGithubManifest) return await customGithubManifest(signal)
+  const fetchGithubManifest = options.fetchGithubManifest || async function (signal) {
     const timeout = AbortSignal.timeout(8000)
-    const response = await diagnosticFetch(options.githubMetadataUrl || process.env.DSH_TAVERN_GITHUB_METADATA_URL || releaseManifestUrls(channel).github, {
+    const response = await diagnosticFetch(options.githubMetadataUrl || process.env.DSH_TAVERN_GITHUB_METADATA_URL || GITHUB_MANIFEST_URL, {
       cache: 'no-store', signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     }, 8000)
     if (!response.ok) throw new Error(`HTTP ${response.status}`)
     return response.json()
   }
-  const customCdnMetadata = options.fetchCdnMetadata || null
-  async function fetchCdnMetadata(signal, channel = resolveReleaseChannel()) {
-    if (customCdnMetadata) return await customCdnMetadata(signal)
-    const primary = options.cdnMetadataUrl || process.env.DSH_TAVERN_CDN_METADATA_URL || releaseManifestUrls(channel).cdn
+  const fetchCdnMetadata = options.fetchCdnMetadata || async function (signal) {
+    const primary = options.cdnMetadataUrl || process.env.DSH_TAVERN_CDN_METADATA_URL || CDN_METADATA_URL
     let urls = [primary]
     let usedPointer = false
     try {
@@ -378,12 +310,12 @@ export function createApplicationUpdater(options) {
     const best = valid.reduce((newest, item) => (Number(item.json?.releaseSequence) || 0) > (Number(newest.json?.releaseSequence) || 0) ? item : newest)
     return Object.assign(best.json, best.pinned ? { __pinnedPointer: true } : {})
   }
-  const compareCommits = options.compareCommits || async function (current, latest, channel = resolveReleaseChannel()) {
+  const compareCommits = options.compareCommits || async function (current, latest) {
     for (const root of [sourceRoot, path.join(dshHome, 'source-cache', 'dsh-tavern.git')]) {
       const relation = await localCommitRelation(root, current, latest)
       if (relation) return relation
     }
-    const response = await diagnosticFetch(`${options.compareUrl || releaseManifestUrls(channel).compare}/${current}...${latest}`, {
+    const response = await diagnosticFetch(`${options.compareUrl || COMPARE_URL}/${current}...${latest}`, {
       cache: 'no-store', headers: { Accept: 'application/vnd.github+json' }, signal: AbortSignal.timeout(5000),
     })
     if (!response.ok) throw new Error(`无法确认提交先后（GitHub HTTP ${response.status}），请稍后重试`)
@@ -391,12 +323,12 @@ export function createApplicationUpdater(options) {
     if (String(comparison?.base_commit?.sha).toLowerCase() !== current) throw new Error('GitHub 提交比较返回的基准不符')
     return comparison.status
   }
-  async function isNewerCommit(current, latest, channel = resolveReleaseChannel()) {
+  async function isNewerCommit(current, latest) {
     current = String(current || '').toLowerCase()
     latest = String(latest || '').toLowerCase()
     if (!/^[0-9a-f]{40}$/.test(current) || !/^[0-9a-f]{40}$/.test(latest)) throw new Error('无法确认当前构建或提交先后，请稍后重试或手动重新安装')
     if (current === latest) return false
-    const relation = await stage('commit.compare', () => compareCommits(current, latest, channel))
+    const relation = await stage('commit.compare', () => compareCommits(current, latest))
     if (relation === 'ahead') return true
     if (relation === 'behind' || relation === 'identical') return false
     throw new Error('无法确认远端是当前构建的后续更新（历史分叉或比较信息不完整），请稍后重试或手动重新安装')
@@ -416,13 +348,9 @@ export function createApplicationUpdater(options) {
     }
     const runtimeMetadata = await readRuntimeMetadata(sourceRoot)
     const verified = runtimeMetadata?.matches ? runtimeMetadata : null
-    const currentCommit = verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata)
-    const devRuntime = verified ? null : await readDevRuntimeMarker(sourceRoot)
-    const running = devRuntime && devRuntime.basedOnRelease === await readReleaseCommit(sourceRoot) ? devRuntime : null
     return {
       currentVersion: String(local?.version || '') || 'unknown',
-      currentCommit,
-      ...(running ? { runningCommit: running.commit, runningDirty: running.dirty } : {}),
+      currentCommit: verified?.revision || await readRecordedCommit(sourceRoot, dshHome, runtimeMetadata),
       ...(verified?.releaseSequence ? { currentReleaseSequence: verified.releaseSequence } : {}),
       // The manifest is published by a later commit, so a build installed before
       // its own publish carries the previous manifest. That sequence is still a
@@ -444,15 +372,14 @@ export function createApplicationUpdater(options) {
     return await identityLoad
   }
 
-  async function relationTo(identity, { revision: latest, releaseSequence: sequence }, channel = resolveReleaseChannel()) {
-    const { runningCommit, currentReleaseSequence, releaseSequenceFloor } = identity
-    const currentCommit = comparisonCommitOf(identity)
+  async function relationTo(identity, { revision: latest, releaseSequence: sequence }) {
+    const { currentCommit, currentReleaseSequence, releaseSequenceFloor } = identity
     if (currentCommit.toLowerCase() === latest.toLowerCase()) return false
-    if (!runningCommit && sequence && currentReleaseSequence) return sequence > currentReleaseSequence
+    if (sequence && currentReleaseSequence) return sequence > currentReleaseSequence
     try {
-      return await isNewerCommit(currentCommit, latest, channel)
+      return await isNewerCommit(currentCommit, latest)
     } catch (error) {
-      if (!runningCommit && sequence && releaseSequenceFloor) {
+      if (sequence && releaseSequenceFloor) {
         record('commit.compare.sequence', { releaseSequenceFloor, latestSequence: sequence })
         // A floor only proves "newer"; an equal or lower sequence may be this very build.
         if (sequence > releaseSequenceFloor) return true
@@ -484,7 +411,7 @@ export function createApplicationUpdater(options) {
     } catch {}
     return null
   }
-  async function versions(identity, updateSource = resolveUpdateSource(), releaseChannel = resolveReleaseChannel()) {
+  async function versions(identity, updateSource = resolveUpdateSource()) {
     const { currentVersion, currentCommit } = identity
     if (currentVersion === 'unknown') throw new Error('无法确认当前构建，请手动重新安装')
     if (currentVersion === '') throw new Error('版本信息不完整')
@@ -505,8 +432,8 @@ export function createApplicationUpdater(options) {
           }
         : await compareCdnRuntime(sourceRoot, manifest)
       record('manifest.comparison', { ...identity, latestVersion: compared.version, latestCommit: compared.revision,
-        latestReleaseSequence: compared.releaseSequence, matches: compared.matches, checkSource, updateSource, releaseChannel })
-      const updateAvailable = !compared.matches && await relationTo(identity, compared, releaseChannel)
+        latestReleaseSequence: compared.releaseSequence, matches: compared.matches, checkSource, updateSource })
+      const updateAvailable = !compared.matches && await relationTo(identity, compared)
       const cleanManifest = manifest?.__pinnedPointer ? (({ __pinnedPointer, ...rest }) => rest)(manifest) : manifest
       persistCheckedManifest(cleanManifest)
       return {
@@ -520,14 +447,14 @@ export function createApplicationUpdater(options) {
     }
     if (updateSource === 'github') {
       try {
-        return await publishedVersion('github-manifest', () => stage('github.manifest', () => fetchGithubManifest(undefined, releaseChannel)))
+        return await publishedVersion('github-manifest', () => stage('github.manifest', fetchGithubManifest))
       } catch (githubError) {
         throw new Error(`GitHub 直连核实失败（${sanitizeUpdateError(githubError?.message || githubError)}）。请检查网络或代理设置，或在更新源中切换为「自动」或「CDN 加速」。`)
       }
     }
     if (updateSource === 'cdn') {
       try {
-        const cdnManifest = await stage('cdn.manifest', () => fetchCdnMetadata(undefined, releaseChannel))
+        const cdnManifest = await stage('cdn.manifest', fetchCdnMetadata)
         const published = await evaluateManifest(cdnManifest?.__pinnedPointer ? 'jsdelivr-pinned' : 'jsdelivr', cdnManifest)
         return cdnManifest?.__pinnedPointer
           ? published
@@ -541,11 +468,11 @@ export function createApplicationUpdater(options) {
       // networks never sit through an 8s serial timeout before falling back to CDN.
       const cdnController = new AbortController()
       const githubPromise = stage('github.manifest', async () => {
-        const response = await diagnosticFetch(releaseManifestUrls(releaseChannel).github, { cache: 'no-store', signal: AbortSignal.timeout(4500) }, 4500)
+        const response = await diagnosticFetch(GITHUB_MANIFEST_URL, { cache: 'no-store', signal: AbortSignal.timeout(4500) }, 4500)
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         return response.json()
       })
-      const cdnPromise = stage('cdn.manifest', () => fetchCdnMetadata(cdnController.signal, releaseChannel))
+      const cdnPromise = stage('cdn.manifest', () => fetchCdnMetadata(cdnController.signal))
       // Prevent unhandled rejection if GitHub wins and aborts the CDN request.
       cdnPromise.catch(() => {})
       let githubError
@@ -567,10 +494,10 @@ export function createApplicationUpdater(options) {
       }
     }
     let githubError
-    try { return await publishedVersion('github-manifest', () => stage('github.manifest', () => fetchGithubManifest(undefined, releaseChannel))) }
+    try { return await publishedVersion('github-manifest', () => stage('github.manifest', fetchGithubManifest)) }
     catch (error) { githubError = error }
     try {
-      const cdnManifest = await stage('cdn.manifest', () => fetchCdnMetadata(undefined, releaseChannel))
+      const cdnManifest = await stage('cdn.manifest', fetchCdnMetadata)
       const published = await evaluateManifest(cdnManifest?.__pinnedPointer ? 'jsdelivr-pinned' : 'jsdelivr', cdnManifest)
       return cdnManifest?.__pinnedPointer
         ? published
@@ -662,7 +589,7 @@ export function createApplicationUpdater(options) {
         const reconciled = await reconcile(Number(current.repairSince || current.failedAt || current.startedAt || 0))
         if (reconciled) return reconciled
       }
-      if (['update-available', 'repair-required', 'up-to-date'].includes(current.phase) && (current.checkPolicy !== UPDATE_CHECK_POLICY || current.checkedForCommit !== comparisonCommitOf(identity))) {
+      if (['update-available', 'repair-required', 'up-to-date'].includes(current.phase) && (current.checkPolicy !== UPDATE_CHECK_POLICY || current.checkedForCommit !== identity.currentCommit)) {
         const invalidated = { phase: current.repairRequired ? 'repair-required' : 'idle', host: await host(), ...identity,
           ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}) }
         await writeStatus(invalidated, { expectedAttemptId: current.attemptId })
@@ -732,7 +659,7 @@ export function createApplicationUpdater(options) {
 
   async function status() {
     const result = await statusWithIdentity(await localIdentity())
-    return withGitCheckout({ ...result, updateSource: resolveUpdateSource(), releaseChannel: resolveReleaseChannel() })
+    return withGitCheckout({ ...result, updateSource: resolveUpdateSource() })
   }
 
   async function setUpdateSource(source) {
@@ -740,75 +667,47 @@ export function createApplicationUpdater(options) {
     return await status()
   }
 
-  async function setUpdateChannel(channel) {
-    const normalized = persistReleaseChannel(channel)
-    // 通道切换后旧通道缓存的“发现更新”不能继续用于安装，立即按新通道重新检查一次。
-    return await check({ releaseChannel: normalized })
-  }
-
   async function check(checkOptions = {}) {
-    // Self-hosted Android builds update only through their own package channel. Official
-    // in-app and source updates must never advertise or replace them; only an explicitly
-    // redesigned self-host update channel may re-enable updating.
-    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
-      const identity = await localIdentity(true)
-      const current = await statusWithIdentity(identity)
-      return {
-        ...current,
-        phase: current.phase === 'update-available' ? 'up-to-date' : current.phase,
-        updateSource: resolveUpdateSource(checkOptions?.source),
-        releaseChannel: resolveReleaseChannel(checkOptions?.releaseChannel),
-        updateAvailable: false,
-        inAppUpdateDisabled: true,
-        checkWarning: '此版本为自维护构建，官方应用内更新与源码热更新已关闭。',
-      }
-    }
     const refreshedProxy = refreshSystemProxy()
     if (refreshedProxy?.source) record('proxy', { source: refreshedProxy.source, summary: refreshedProxy.summary ? refreshedProxy.summary.replace(/\/\/.*@/, '//') : undefined, note: describeProxy(refreshedProxy) })
     const identity = await localIdentity(true)
     record('identity', identity)
     const current = await statusWithIdentity(identity)
     const updateSource = resolveUpdateSource(checkOptions?.source)
-    const releaseChannel = resolveReleaseChannel(checkOptions?.releaseChannel)
-    if (identity.pluginManaged) return { ...current, updateSource, releaseChannel }
+    if (identity.pluginManaged) return { ...current, updateSource }
     if (BUSY_PHASES.has(current.phase)) {
       throw new Error('更新正在进行，暂时无法重新检查')
     }
     const installHost = await host()
     let version
     try {
-      version = await versions(identity, updateSource, releaseChannel)
+      version = await versions(identity, updateSource)
     } catch (error) {
       const failed = {
         phase: 'check-failed', host: installHost, checkedAt: now(),
-        ...runningIdentityFields(identity),
         ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}),
         currentVersion: current.currentVersion, currentCommit: current.currentCommit,
         error: `无法检查更新：${sanitizeUpdateError(error?.message || error)}`,
-        updateSource, releaseChannel,
+        updateSource,
       }
       return withGitCheckout(await writeStatus(failed, { expectedAttemptId: current.attemptId }))
     }
     const checked = {
       checkPolicy: UPDATE_CHECK_POLICY,
-      checkedForCommit: comparisonCommitOf(identity),
+      checkedForCommit: identity.currentCommit,
       phase: version.updateAvailable ? 'update-available' : current.repairRequired ? 'repair-required' : 'up-to-date',
-      ...runningIdentityFields(identity),
       ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}),
       host: installHost, checkedAt: now(),
       currentVersion: version.currentVersion, latestVersion: version.latestVersion,
       currentCommit: version.currentCommit, latestCommit: version.latestCommit,
       ...(version.latestReleaseSequence ? { latestReleaseSequence: version.latestReleaseSequence } : {}),
       checkSource: version.checkSource, checkWarning: version.checkWarning,
-      updateSource, releaseChannel,
+      updateSource,
     }
     return withGitCheckout(await writeStatus(checked, { expectedAttemptId: current.attemptId }))
   }
 
   async function start(startOptions = {}) {
-    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
-      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
-    }
     const refreshedProxy = refreshSystemProxy()
     if (refreshedProxy?.source) record('proxy', { source: refreshedProxy.source, summary: refreshedProxy.summary ? refreshedProxy.summary.replace(/\/\/.*@/, '//') : undefined, note: describeProxy(refreshedProxy) })
     const currentIdentity = await localIdentity()
@@ -834,12 +733,10 @@ export function createApplicationUpdater(options) {
       throw new Error('更新正在进行，请勿重复启动')
     }
     let version
-    const releaseChannel = resolveReleaseChannel(startOptions?.releaseChannel)
     const reuseCheck = ['update-available', 'repair-required'].includes(current.phase)
       && current.host === installHost
       && current.checkPolicy === UPDATE_CHECK_POLICY
-      && current.checkedForCommit === comparisonCommitOf(identity)
-      && (current.releaseChannel || DEFAULT_RELEASE_CHANNEL) === releaseChannel
+      && current.checkedForCommit === identity.currentCommit
       && /^[0-9a-f]{40}$/i.test(String(current.latestCommit || ''))
     const updateSource = resolveUpdateSource(startOptions?.source)
     if (reuseCheck) {
@@ -858,9 +755,9 @@ export function createApplicationUpdater(options) {
       record('check.reused', { checkedAt: current.checkedAt, latestCommit: current.latestCommit })
     } else {
       try {
-        version = await versions(identity, updateSource, releaseChannel)
+        version = await versions(identity, updateSource)
       } catch (error) {
-        const failed = { phase: 'failed', ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}), host: installHost, failedAt: now(), error: `无法检查最新版，尚未开始下载：${sanitizeUpdateError(error?.message || error)}`, updateSource, releaseChannel }
+        const failed = { phase: 'failed', ...(current.repairRequired ? { repairRequired: true, repairSince: current.repairSince || current.failedAt, attemptId: current.attemptId } : {}), host: installHost, failedAt: now(), error: `无法检查最新版，尚未开始下载：${sanitizeUpdateError(error?.message || error)}`, updateSource }
         await writeStatus(failed, { expectedAttemptId: current.attemptId })
         throw new Error(failed.error)
       }
@@ -875,15 +772,13 @@ export function createApplicationUpdater(options) {
     // the running build. Keep the old second identity check only on that path.
     const refreshed = await statusWithIdentity(reuseCheck ? identity : await localIdentity(true))
     if (BUSY_PHASES.has(refreshed.phase)) throw new Error('更新正在进行，请勿重复启动')
-    if (refreshed.attemptId !== current.attemptId || refreshed.currentCommit !== identity.currentCommit
-      || refreshed.runningCommit !== identity.runningCommit || refreshed.runningDirty !== identity.runningDirty) return refreshed
+    if (refreshed.attemptId !== current.attemptId || refreshed.currentCommit !== identity.currentCommit) return refreshed
     if (!version.updateAvailable && !current.repairRequired) {
       const upToDate = {
         phase: 'up-to-date', host: installHost, checkedAt: now(),
-        ...runningIdentityFields(identity),
         currentVersion: version.currentVersion, latestVersion: version.latestVersion,
         currentCommit: version.currentCommit, latestCommit: version.latestCommit,
-        checkSource: version.checkSource, checkWarning: version.checkWarning, updateSource, releaseChannel,
+        checkSource: version.checkSource, checkWarning: version.checkWarning,
       }
       return await writeStatus(upToDate, { expectedAttemptId: current.attemptId })
     }
@@ -895,12 +790,11 @@ export function createApplicationUpdater(options) {
     const lease = installationState.acquireInstallation({ dshHome, sourceRoot, statusFile: path.join(dataRoot, STATUS_FILE), attemptId, pid: 0, state: 'reserved' })
     const reservationGeneration = lease.owner.generation
     const running = {
-      phase: 'running', attemptId, host: installHost, startedAt: now(), cancellable: false, updateSource, releaseChannel,
-      ...runningIdentityFields(identity),
+      phase: 'running', attemptId, host: installHost, startedAt: now(), cancellable: false,
       ...(version.currentVersion === 'unknown' ? {} : {
         currentVersion: version.currentVersion, latestVersion: version.latestVersion,
         currentCommit: version.currentCommit, latestCommit: version.latestCommit,
-        checkSource: version.checkSource, checkWarning: version.checkWarning, releaseChannel,
+        checkSource: version.checkSource, checkWarning: version.checkWarning,
       }),
     }
     try {
@@ -952,7 +846,6 @@ export function createApplicationUpdater(options) {
               ...(hostDependencyAnchor ? { DSH_TAVERN_HOST_DEPENDENCY_ANCHOR: hostDependencyAnchor } : {}),
               ...(version.latestReleaseSequence ? { DSH_TAVERN_MIN_RELEASE_SEQUENCE: String(version.latestReleaseSequence) } : {}),
               DSH_TAVERN_UPDATE_SOURCE: updateSource,
-              DSH_TAVERN_RELEASE_CHANNEL: releaseChannel,
               ELECTRON_RUN_AS_NODE: '1',
             }
           : {
@@ -960,7 +853,6 @@ export function createApplicationUpdater(options) {
               ...(hostDependencyAnchor ? { DSH_TAVERN_HOST_DEPENDENCY_ANCHOR: hostDependencyAnchor } : {}),
               ...(version.latestReleaseSequence ? { DSH_TAVERN_MIN_RELEASE_SEQUENCE: String(version.latestReleaseSequence) } : {}),
               DSH_TAVERN_UPDATE_SOURCE: updateSource,
-              DSH_TAVERN_RELEASE_CHANNEL: releaseChannel,
             },
       })
       let launcherPid = Number(child.pid)
@@ -1016,9 +908,6 @@ export function createApplicationUpdater(options) {
   }
 
   async function inspectOffline(archivePath) {
-    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
-      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
-    }
     if (!archivePath || typeof archivePath !== 'string') throw new Error('缺少离线安装包文件路径')
     const info = await inspectOfflineArchive(archivePath)
     const identity = await localIdentity(true)
@@ -1075,7 +964,6 @@ export function createApplicationUpdater(options) {
       fileCount: info.fileCount,
       currentVersion: identity.currentVersion,
       currentCommit: identity.currentCommit,
-      ...runningIdentityFields(identity),
       relation,
       compatible,
       compatibilityReason,
@@ -1086,9 +974,6 @@ export function createApplicationUpdater(options) {
   }
 
   async function startOffline(archivePath, { cleanupArchive = true } = {}) {
-    if ((options.updateChannel ?? process.env.DSH_TAVERN_UPDATE_CHANNEL) === 'apk') {
-      throw new Error('此版本为自维护构建，官方应用内更新与源码热更新已关闭。')
-    }
     const currentIdentity = await localIdentity()
     if (currentIdentity.pluginManaged) {
       throw new Error('请返回日常 Profile，通过酒馆启动器更新。')
@@ -1244,7 +1129,6 @@ export function createApplicationUpdater(options) {
     check: traced('check', check),
     start: traced('start', start),
     setUpdateSource,
-    setUpdateChannel,
     inspectOffline,
     startOffline: traced('startOffline', startOffline),
     cancel: traced('cancel', cancel),

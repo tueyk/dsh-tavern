@@ -21,8 +21,6 @@ Faster · More stable · More alive · Works with any model · Playable on mobil
 
 [![Watch the 3-minute live demo: SillyTavern-compatible, faster, more stable, more alive](docs/images/readme/promo-video.jpg)](https://www.bilibili.com/video/BV1MHaU6NE7S/)
 
-> **Self-maintained fork notice:** Self-hosted builds are updated only from the stable `main` and test `test` channels of `tueyk/dsh-tavern`; source hot updates and runtime downloads are disabled. The website, installation, and update links below still point to the upstream project; the in-app updater and installer default to the self-maintained repository.
-
 - **Compatible with the SillyTavern ecosystem**: Character cards, worldbooks, presets, regex styling, MVU, and Tavern Helper scripts work out of the box upon import.
 - **Faster**: ~10 seconds per turn, with over 95% prompt cache hit rate.
 - **More stable**: Status bars never lose formatting. Variables are settled in the background by rules with per-turn update results and independent retries on failure; updates and reinstalls preserve your data.

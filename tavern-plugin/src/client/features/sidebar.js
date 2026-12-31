@@ -943,7 +943,6 @@
             const cancelUpdate = () => updater.current?.cancel();
             const restartUpdate = () => updater.current?.restart();
             const changeUpdateSource = (source) => updater.current?.setSource?.(source);
-            const changeUpdateChannel = (channel) => updater.current?.setChannel?.(channel);
             const offlineUpdateInputRef = React.useRef(null);
             const [offlineUpdateBusy, setOfflineUpdateBusy] = React.useState(false);
             const [offlineUpdateReview, setOfflineUpdateReview] = React.useState(null);
@@ -3015,10 +3014,7 @@
 						? (updateStatus.error || (globalThis.__dshTavernT?.("sidebar.45a48519") ?? "更新失败，请稍后重试。"))
 						: (globalThis.__dshTavernT?.("sidebar.b6664fa5") ?? "尚未检查更新");
 			const currentVersionLabel = updateStatus.currentVersion && updateStatus.currentVersion !== "unknown" ? "v" + updateStatus.currentVersion : (globalThis.__dshTavernT?.("common.63f7b91a") ?? "版本未知");
-			const currentCodeCommit = updateStatus.runningCommit || updateStatus.currentCommit || "";
-			const currentCommitLabel = currentCodeCommit
-				? currentCodeCommit.slice(0, 7) + (updateStatus.runningCommit && updateStatus.runningDirty ? "+" : "")
-				: (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
+			const currentCommitLabel = (updateStatus.currentCommit || "").slice(0, 7) || (globalThis.__dshTavernT?.("sidebar.d33bee13") ?? "构建未知");
 			const updateHostLabel = { desktop: (globalThis.__dshTavernT?.("sidebar.5565e4ed") ?? "Desktop 版"), next: (globalThis.__dshTavernT?.("sidebar.42082f75") ?? "Next 版"), android: (globalThis.__dshTavernT?.("sidebar.aaf53c01") ?? "Android 版") }[updateStatus.host] || (globalThis.__dshTavernT?.("sidebar.f0caff2b") ?? "命令行版");
 			// 状态还没回来就整块不画，会让版本行和「检查更新」在每次页面重载、切对话后先
 			// 消失再出现；读到慢（后端忙、请求超时前重试）时会缺好几秒。行留在原地，只把
@@ -3068,22 +3064,9 @@
 				h("option", { value: "github" }, (globalThis.__dshTavernT?.("sidebar.updateSourceGithub") ?? "仅 GitHub 直连（不走 CDN）")),
 				h("option", { value: "cdn" }, (globalThis.__dshTavernT?.("sidebar.updateSourceCdn") ?? "CDN 加速"))
 			);
-			const updateChannelValue = updateStatus.releaseChannel === "test" ? "test" : "main";
-			const updateChannelSelect = h("select", {
-				className: "dsh-tavern-update-source",
-				"aria-label": "更新通道",
-				title: "更新通道",
-				value: updateChannelValue,
-				disabled: checkingOrRunning || offlineUpdateBusy || awaitingDesktopRestart || updateStatus.phase === "restart-required" || updateStatus.phase === "installed-restart-required",
-				onChange: function (event) { void changeUpdateChannel(event.target.value); }
-			},
-				h("option", { value: "main" }, "稳定版（main）"),
-				h("option", { value: "test" }, "测试版（test）")
-			);
 			const updateActions = updateStatus.phase === "update-available" || updateStatus.phase === "repair-required"
 				? h("div", { className: "dsh-tavern-update-actions" },
 					updateSourceSelect,
-					updateChannelSelect,
 					h("button", { className: "dsh-tavern-update-button", onClick: checkUpdate }, (globalThis.__dshTavernT?.("common.a6df3858") ?? "检查更新")),
 					offlineImportButton,
 					h("button", { className: "dsh-tavern-update-button primary", onClick: performUpdate }, updateStatus.phase === "repair-required" ? (globalThis.__dshTavernT?.("sidebar.83e57eee") ?? "修复安装") : (globalThis.__dshTavernT?.("sidebar.08803ecc") ?? "进行更新")))
@@ -3093,7 +3076,6 @@
 						cancelSupported ? h("button", { className: "dsh-tavern-update-button", disabled: updateStatus.phase === "cancelling", onClick: cancelUpdate }, updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (globalThis.__dshTavernT?.("sidebar.d00d1d7d") ?? "取消更新")) : null)
 				: h("div", { className: "dsh-tavern-update-actions" },
 					updateSourceSelect,
-					updateChannelSelect,
 					h("button", { className: "dsh-tavern-update-button", disabled: checkingOrRunning || offlineUpdateBusy || awaitingDesktopRestart || updateStatus.phase === "restart-required" || updateStatus.phase === "installed-restart-required", onClick: checkUpdate }, offlineUpdateBusy ? "校验离线安装包…" : awaitingDesktopRestart ? (globalThis.__dshTavernT?.("sidebar.363d6b9d") ?? "请重启 Desktop") : updateStatus.phase === "checking" ? (globalThis.__dshTavernT?.("common.481ee2d4") ?? "正在检查…") : (updateStatus.phase === "running" ? (globalThis.__dshTavernT?.("common.30ea1651") ?? "正在更新…") : (updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (updateStatus.phase === "blocked" ? (globalThis.__dshTavernT?.("sidebar.12950857") ?? "等待安全停止") : (updateStatus.phase === "installed-restart-required" ? (globalThis.__dshTavernT?.("sidebar.f6c8c46b") ?? "请手动重启") : (updateStatus.phase === "restart-required" ? (globalThis.__dshTavernT?.("sidebar.a29a2f7d") ?? "重启 Desktop 后可用") : (upToDateQuiet ? (globalThis.__dshTavernT?.("sidebar.97568d7a") ?? "✓ 已是最新") : (globalThis.__dshTavernT?.("common.a6df3858") ?? "检查更新")))))))),
 					offlineImportButton,
 					cancelSupported ? h("button", { className: "dsh-tavern-update-button", disabled: updateStatus.phase === "cancelling", onClick: cancelUpdate }, updateStatus.phase === "cancelling" ? (globalThis.__dshTavernT?.("sidebar.6bc0d687") ?? "正在取消…") : (globalThis.__dshTavernT?.("sidebar.d00d1d7d") ?? "取消更新")) : null);
@@ -3106,8 +3088,7 @@
 					h(packUi.Button, { disabled: offlineUpdateBusy, onClick: function () { setOfflineUpdateReview(null); } }, (globalThis.__dshTavernT?.("common.4d0b4688") ?? "取消"))
 				)
 			},
-				h("p", null, (updateStatus.runningCommit ? "已安装基线：" : "当前版本：") + "v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
-				updateStatus.runningCommit ? h("p", null, "当前运行：" + currentVersionLabel + " · " + updateStatus.runningCommit.slice(0, 7) + (updateStatus.runningDirty ? "+" : "")) : null,
+				h("p", null, "当前版本：v" + (offlineUpdateReview.inspection?.currentVersion || "未知") + " · " + ((offlineUpdateReview.inspection?.currentCommit || "").slice(0, 7) || "未知")),
 				h("p", null, "离线安装包版本：v" + (offlineUpdateReview.inspection?.version || "未知") + " · " + ((offlineUpdateReview.inspection?.revision || "").slice(0, 7) || "未知")
 					+ "（" + (offlineUpdateReview.inspection?.relation === "downgrade" ? "降级" : offlineUpdateReview.inspection?.relation === "reinstall" ? "同版本修复重装" : "升级") + "）"),
 				offlineUpdateReview.inspection?.relation === "downgrade" ? h("p", { className: "dsh-tavern-update-status error", role: "alert" }, "注意：该离线安装包版本低于当前已安装版本，确认降级吗？") : null,

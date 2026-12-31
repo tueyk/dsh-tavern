@@ -23,8 +23,6 @@
 
 [![观看 3 分钟实机演示：兼容酒馆生态，更快、更稳、更鲜活](../../../docs/images/readme/promo-video.jpg)](https://www.bilibili.com/video/BV1MHaU6NE7S/)
 
-> **自维护分支说明**：自维护版只从 `tueyk/dsh-tavern` 的 main（稳定）/ test（测试）两个通道更新安装包，源码热更新与运行时下载关闭。下方的官网、Wiki 等文档链接仍指向官方上游项目；应用内更新与安装器默认已指向自维护仓库。
-
 - **兼容 SillyTavern 生态**：人物卡、世界书、预设、正则美化、MVU、酒馆助手脚本，导入就能用。
 - **更快**：一轮约 10 秒，缓存命中率 95% 以上。
 - **更稳**：状态栏不再掉格式。变量由后台按规则结算，每轮附更新结果，失败可单独重试；更新与重装都保留数据。
@@ -76,7 +74,7 @@
 
 ### Guide：给这一局注入上下文指引
 
-想要的写法、节奏或剧情走向写成一条 Guide，比如“多写心理活动，对白不超过三句”“好感度涨得慢一点”。它会注入上下文，之后每轮正文、候选和变量结算都会参考，不用每次重复。也可以在 Guide 库直接新建共享方案，给条目加短标题、启用开关与排序，或把互斥写法（如第一、第二、第三人称）放进同一个单选组。方案正文、顺序和增删会同步到加载它的所有对局；启用和单选按角色卡保存，同一张卡的所有对局共用，不同卡互不影响，库里的启用状态只是新加载默认值；需要某张卡独有措辞时，可把方案复制为独立副本再修改。停用的条目不进入提示词。[了解更多 →](https://github.com/flizzywine/dsh-tavern/wiki/%E6%8C%81%E7%BB%AD-Guide)
+想要的写法、节奏或剧情走向写成一条 Guide，比如“多写心理活动，对白不超过三句”“好感度涨得慢一点”。它会注入上下文，之后每轮正文、候选和变量结算都会参考，不用每次重复。[了解更多 →](https://github.com/flizzywine/dsh-tavern/wiki/%E6%8C%81%E7%BB%AD-Guide)
 
 ### 带意见重写
 
@@ -280,13 +278,13 @@ curl -fsSL https://raw.githubusercontent.com/flizzywine/dsh-tavern/main/scripts/
 Windows（PowerShell）：
 
 ```powershell
-$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://raw.githubusercontent.com/tueyk/dsh-tavern/runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
+$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
 ```
 
 macOS / Linux：
 
 ```sh
-curl -fsSL 'https://raw.githubusercontent.com/tueyk/dsh-tavern/runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
+curl -fsSL 'https://raw.githubusercontent.com/flizzywine/dsh-tavern/runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
 ```
 
 - **CDN 加速（国内无代理可用）**
@@ -294,16 +292,16 @@ curl -fsSL 'https://raw.githubusercontent.com/tueyk/dsh-tavern/runtime-archive-m
 Windows（PowerShell）：
 
 ```powershell
-$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://cdn.jsdelivr.net/gh/tueyk/dsh-tavern@runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
+$env:DSH_TAVERN_HOST='cli'; $tavernInstaller=[Text.Encoding]::UTF8.GetString((New-Object Net.WebClient).DownloadData('https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/install.ps1')); Invoke-Expression $tavernInstaller
 ```
 
 macOS / Linux：
 
 ```sh
-curl -fsSL 'https://cdn.jsdelivr.net/gh/tueyk/dsh-tavern@runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
+curl -fsSL 'https://cdn.jsdelivr.net/gh/flizzywine/dsh-tavern@runtime-archive-main/install.sh' -o /tmp/dsh-tavern-install.sh && DSH_TAVERN_HOST=cli sh /tmp/dsh-tavern-install.sh
 ```
 
-装好后用 `dsh-tavern start` 启动，按显示的地址在浏览器打开。更新时打开 **设置 → 酒馆启动器 → 酒馆版本与更新**（也可在更新区切换更新源「自动 / 仅 GitHub 直连 / CDN 加速」与更新通道「稳定版 main / 测试版 test」），点 **检查更新**，发现新版后点 **更新酒馆**。安装完成后酒馆服务会自动重启，刷新页面即可加载新版。也可以在终端运行 `dsh-tavern update`（或 `dsh-tavern update --source github` 强制直连 GitHub）。
+装好后用 `dsh-tavern start` 启动，按显示的地址在浏览器打开。更新时打开 **设置 → 酒馆启动器 → 酒馆版本与更新**（也可在更新区切换「自动 / 仅 GitHub 直连 / CDN 加速」），点 **检查更新**，发现新版后点 **更新酒馆**。安装完成后酒馆服务会自动重启，刷新页面即可加载新版。也可以在终端运行 `dsh-tavern update`（或 `dsh-tavern update --source github` 强制直连 GitHub）。
 
 用 `dsh-tavern stop` / `status` 停止服务或查看运行状态。用 `dsh-tavern --help` 查看全部命令，`dsh-tavern help install` 查看安装宿主说明。
 

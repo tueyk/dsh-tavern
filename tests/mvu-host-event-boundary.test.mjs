@@ -14,10 +14,6 @@ test('宿主 MVU 连续事件分别等待自己的处理，不返回上轮 throt
     await cp(new URL('upstream/', root), dir, { recursive: true })
     execFileSync(process.execPath, [fileURLToPath(new URL('host-build/prepare-host-build.mjs', root)), join(dir, 'webpack.config.ts')])
     const source = await readFile(join(dir, 'src/function/update/index.ts'), 'utf8')
-    const received = await readFile(join(dir, 'src/function/update/on_message_received.ts'), 'utf8')
-    assert.match(received, /dshSkipExtraModel = false/)
-    assert.match(received, /dshSkipExtraModel \|\|\s*store\.effective_settings\.更新方式 === '随AI输出'/)
-    assert.match(await readFile(new URL('host-build/artifact/bundle.js', root), 'utf8'), /dshSkipExtraModel/)
     const expression = source.match(/tavern_events.MESSAGE_RECEIVED,\s*([^\n]+)/)[1]
     const context = vm.createContext({ setTimeout, clearTimeout })
     vm.runInContext(await readFile(new URL('../runtime-assets/lodash/lodash.min.js', root), 'utf8'), context)

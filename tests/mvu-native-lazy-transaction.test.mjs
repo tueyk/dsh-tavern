@@ -33,7 +33,7 @@ for(const full of [false,true])test(`adapter transaction edits old floors and re
   assert.equal(prior.swipe_id,0)
   assert.deepEqual(prior.variables,{stat_data:{hp:254},schema:{}})
   assert.equal(name,'MESSAGE_RECEIVED')
-  assert.deepEqual(args,[255,{dshPreviousMvuMessageId:254,dshSkipExtraModel:true}])
+  assert.deepEqual(args,[255,{dshPreviousMvuMessageId:254}])
   assert.equal(materializations,0)
   const {historyAccess}=initial.contextDelta.header
   assert.equal(historyAccess.revision,current._storageRevision)
