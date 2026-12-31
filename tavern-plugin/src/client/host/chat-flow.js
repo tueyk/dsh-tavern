@@ -17,19 +17,39 @@ function installTavernHostChatFlow(slots, renderFlow) {
 				const expanded = entry => entry.children ?? entry.options?.children
 				const native = entries.find(entry => expanded(entry)?.['conversation.chat.node']) || entries[0]
 				if (!native) return
-				// entries() returns read-only snapshots of host entries; assigning native.component
-				// neither changes the live entry nor bumps the slot version. Register an earlier
-				// single-slot occupant instead so the host's own render path and version notify
-				// carry Tavern's flow.
+				const nativeChildren = expanded(native)
+				// Register an earlier single-slot occupant so the host's own render
+				// path and version notify carry Tavern's flow without mutating the
+				// native registration. On hosts that expose live entries, share the
+				// native child declarations with the wrapper so the renderer still
+				// binds renderSlot (conversation.chat.node); registering the same
+				// children again would be rejected as a duplicate declaration.
 				const registration = { name: key, priority: -1, registrant: 'dsh-tavern' }
 				for (const field of ['inject', 'store', 'locale']) {
 					const value = native[field] !== undefined ? native[field] : native.options?.[field]
 					if (value !== undefined) registration[field] = value
 				}
-				dispose = slots.register(registration, function TavernHostChatFlow(props) {
+				const TavernHostChatFlow = function (props) {
 					return renderFlow(props, () => React.createElement(native.component, props))
-				})
-				activeEntry = native
+				}
+				const registeredDispose = slots.register(registration, TavernHostChatFlow)
+				const wrapper = slots.entries(key).find(entry => entry !== native && entry.component === TavernHostChatFlow)
+				let sharedChildren = false
+				if (wrapper && nativeChildren !== undefined) {
+					try {
+						wrapper.children = nativeChildren
+						sharedChildren = wrapper.children === nativeChildren
+					} catch {}
+				}
+				dispose = () => {
+					// Do not let disposing the wrapper release the native entry's
+					// child declarations.
+					if (sharedChildren && wrapper && wrapper.children === nativeChildren) {
+						try { delete wrapper.children } catch {}
+					}
+					registeredDispose()
+				}
+				activeEntry = wrapper || native
 			} finally { installing = false }
 		}
 		const unsubscribe = typeof slots.subscribe === 'function' ? slots.subscribe(key, install) : () => {}
