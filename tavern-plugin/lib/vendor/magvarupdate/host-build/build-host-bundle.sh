@@ -3,7 +3,7 @@ set -eu
 
 script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 vendor_dir=$(CDPATH= cd -- "$script_dir/.." && pwd)
-expected_sha=93ba9f8bb1653ebd5a34dc152841b50dd57aa55750f932a0544cae57350e1d45
+expected_sha=ff1cf4c1b2368b2956d04c3cb062768189255a4d97cf690260963e06ea348899
 build_root=$(mktemp -d "${TMPDIR:-/tmp}/dsh-mvu-host-build.XXXXXX")
 
 cleanup() {

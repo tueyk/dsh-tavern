@@ -595,8 +595,7 @@ function GuideLibraryTab(props) {
     }
 
     return h("div", { className: "dsh-tavern-user-profile" },
-        h("div", { className: "dsh-tavern-status-head" },
-            h("div", { className: "dsh-tavern-status-title" }, "Guide 库"),
+        h(DshPanelHeader, { title: "Guide 库" },
             h("div", { className: "dsh-tavern-guide-library-top-actions dsh-tavern-library-head-actions" },
                 h("button", { type: "button", className: "dsh-tavern-btn primary", disabled: busy || Boolean(editing), onClick: createDraft }, "新建方案"),
                 h("button", { type: "button", className: "dsh-tavern-btn", disabled: busy, onClick: function () { void refresh(); } }, "刷新")

@@ -1,4 +1,5 @@
-import { projectPlayerContent } from './player-input-content.js'
+import { storyRoundInputIndex, projectPlayerContent } from './player-input-content.js'
+import { HOST_BODY_ROUTE } from './body-generation-providers.js'
 import { replaceSessionSurface } from './session-surface-mutations.js'
 import { canUndoRollback, canUndoRollbackForChat, restoreSurface, preflightSurfaceRestore, unchangedSinceRollback } from './surface-restoration.js'
 import { createRollbackProjection } from './rollback-projection.js'
@@ -31,6 +32,7 @@ import { legacyMessageUid } from './message-uid.js'
 import { nextPlainDamperState, readDamperStateSnapshot, summarizeDamperRulingOutcome } from './narrative-damper.js'
 import { trimChatCompactionForTurn } from './chat-compaction.js'
 import { extractTurnForegroundToolResults } from './foreground-tool-results.js'
+import { bindForegroundPluginResults } from './foreground-plugin-results.js'
 import { activeHistoryWorldbookEntries, mergeWorldbookHistoryEntries } from './worldbook-auto-injection.js'
 
 // Both regeneration paths (native and plugin) read the same tail rule.
@@ -83,6 +85,7 @@ async function candidateRegenerationFrame(chat, operationId, nativeTurn, storyTu
     : await prepareFrame({
       ...(replayAction ? { replayAction } : {}),
       ...(isObj(reuse?.arguments) ? reuse.arguments : {}),
+      bodyGeneration: HOST_BODY_ROUTE,
       sessionId: chat.sessionId, turn: nativeTurn, storyTurn, requestId: 'regeneration:' + operationId,
       userText: inputText, userContent: { role: 'user', content: [{ type: 'text', text: inputText }] },
       ...(priorScriptReference ? { priorScriptReference } : {}),
@@ -268,7 +271,7 @@ export function createRoundHistory({
   chats, sessions, scripts, timeline, queueSettlement, replyCommitted, cancelSettlement, present, diagnostics, sessionPatch,
   readRegenerationMaterials, prepareRegenerationFrame, prepareRegenerationFrameCache, prepareRegenerationReply,
   extractForegroundChoices = extractForegroundStoryChoices, notifyRegeneration, trace, chatBackedPlay = false,
-  toolNetworkFor, extractWorldbookReadEntries
+  toolNetworkFor, extractWorldbookReadEntries, collectPluginResults
 }) {
   const isChatBackedPlay = chat => Boolean(chatBackedPlay && ['story', 'script'].includes(chat?.mode || 'story'))
   const { read: readChat, forSession: chatForSession, readCard: readChatCard, readState: readChatState, readRevision: readChatRevision, update: updateChat } = chats
@@ -662,6 +665,10 @@ export function createRoundHistory({
         regenReadEntries,
         activeHistoryWorldbookEntries(draft)
       )
+      const pluginResults = keptStreamed ? [] : bindForegroundPluginResults(collectPluginResults?.(session, syntheticTurn, {
+        replySeq: directResult?.receiptIndex ?? directResult?.event?.seq,
+        requestId: 'regeneration:' + operationId,
+      }), originalChat)
       const row = {
         role: 'assistant', ...prose, native: true, turn: storyTurn, ts: Date.now(), swipeId: 0, swipes: [prose.projectionText],
         ...(failedTail ? { messageUid: operationId } : {}),
@@ -669,6 +676,7 @@ export function createRoundHistory({
         ...(Array.isArray(oldRow?.modToolResults) && oldRow.modToolResults.length ? { modToolResults: cloneJsonLike(oldRow.modToolResults) } : {}),
         ...(oldRow?.worldbookLookups ? { worldbookLookups: cloneJsonLike(oldRow.worldbookLookups) } : {}),
         ...(regenToolResults.length > 0 ? { foregroundToolResults: regenToolResults } : {}),
+        ...(pluginResults.length > 0 ? { toolSettlementResults: pluginResults } : {}),
         ...(regenWorldbookEntries.length > 0 ? { worldbookEntries: regenWorldbookEntries } : {}),
         ...(keptStreamed ? { incomplete: true, incompleteReason: '这次重新生成被中断，保留了已生成的部分正文' } : {})
       }
@@ -1004,12 +1012,13 @@ export function createRoundHistory({
     if (!isObj(msgs[assistantIndex - 1]) || msgs[assistantIndex - 1].role !== 'user') throw new Error('最后一组消息不是用户输入 + 正文')
     const expectedTurn = Number(msgs[assistantIndex].turn)
     if (Number(requestedTurn) > 0 && Number(requestedTurn) !== expectedTurn) throw new Error('回退目标已经变化，请刷新后确认实际轮次')
-    const removedUserText = str(msgs[assistantIndex - 1].text).trim(), removedAssistantText = str(msgs[assistantIndex].text).trim()
+    const inputIndex = storyRoundInputIndex(msgs, assistantIndex)
+    const removedUserText = str(msgs[inputIndex].text).trim(), removedAssistantText = str(msgs[assistantIndex].text).trim()
     const rollbackCommitKey = commitKeyOfRound(chat.nativeCommits, msgs[assistantIndex], removedUserText)
     const rollbackCommit = rollbackCommitKey ? chat.nativeCommits[rollbackCommitKey] : null
     const before = isObj(rollbackCommit?.before) ? rollbackCommit.before : null
     const legacyBefore = {
-      messages: msgs.slice(0, assistantIndex - 1), posture: typeof before?.posture === 'string' ? before.posture : '',
+      messages: msgs.slice(0, inputIndex), posture: typeof before?.posture === 'string' ? before.posture : '',
       ledger: before?.ledger || null, scriptState: chat.scriptState, candidates: null, settleStatus: 'idle', settleError: null, lastSettle: null, participants: {}
     }
     if (mode === 'script' && storyTimeline.inspect({ chat }).checkpointCount === 0) {
@@ -1023,7 +1032,7 @@ export function createRoundHistory({
     catch (error) {
       if (rollbackSurface.alreadyShadowed) throw error
       rollbackWarning = '正文已回退，后台历史快照不可用，保留当前状态：' + str(error?.message || error)
-      rollbackIntent = { kind: 'turn.rollback', turn: hiddenTurn, legacyBefore: { ...chat, messages: msgs.slice(0, assistantIndex - 1), candidates: null, settleStatus: 'idle', settleError: null }, allowMissingHistory: true }
+      rollbackIntent = { kind: 'turn.rollback', turn: hiddenTurn, legacyBefore: { ...chat, messages: msgs.slice(0, inputIndex), candidates: null, settleStatus: 'idle', settleError: null }, allowMissingHistory: true }
     }
     await stopRollbackGeneration(chat)
     rollbackWarning = await stopRollbackBackground(chat, agent, rollbackWarning)
@@ -1031,8 +1040,8 @@ export function createRoundHistory({
     const undo = rollbackUndoRecord(chat, session, nodes, expectedTurn || hiddenTurn, beforeRevision)
     if (!beforeRevision) { undo.before = cloneChat(originalChat); delete undo.before.rollbackUndo }
     chat = storyTimeline.apply({ chat, intent: rollbackIntent }).chat
-    if (chat.messages.length === assistantIndex && isRollbackInputPlaceholder(chat.messages.at(-1), msgs[assistantIndex - 1])) chat.messages.pop()
-    if (rollbackSurface.alreadyShadowed && (chat.messages.length !== assistantIndex - 1 || latestStoryTurn(chat) !== latestStoryTurn({ messages: msgs.slice(0, assistantIndex - 1) }))) {
+    if (chat.messages.length === inputIndex + 1 && isRollbackInputPlaceholder(chat.messages.at(-1), msgs[inputIndex])) chat.messages.pop()
+    if (rollbackSurface.alreadyShadowed && (chat.messages.length !== inputIndex || latestStoryTurn(chat) !== latestStoryTurn({ messages: msgs.slice(0, inputIndex) }))) {
       throw new Error('回退快照与当前剧情不一致，请使用分叉保留原存档')
     }
     applyRollbackHeader(chat, { undo, hiddenTurn, regeneratedVisibleTurn, rollbackCommitKey })
@@ -1071,8 +1080,10 @@ export function createRoundHistory({
     const rollbackSurface = availability.target, hiddenTurn = rollbackSurface.turn
     const regeneratedDshTurns = plainObj(header.regeneratedDshTurns), regeneratedVisibleTurn = Number(regeneratedDshTurns[String(hiddenTurn)])
     const assistantIndex = msgs.findLastIndex(m => isObj(m) && m.role === 'assistant' && m.greeting !== true)
-    const user = assistantIndex > 0 ? msgs[assistantIndex - 1] : undefined
-    if (assistantIndex < 0 || !Object.hasOwn(msgs, String(assistantIndex - 1))) return undefined
+    const inputIndex = storyRoundInputIndex(msgs, assistantIndex)
+    const user = inputIndex >= 0 ? msgs[inputIndex] : undefined
+    if (assistantIndex < 0 || !Object.hasOwn(msgs, String(inputIndex))) return undefined
+    if (user?.inputTurn && inputIndex > 0 && !Object.hasOwn(msgs, String(inputIndex - 1))) return undefined
     if (!isObj(user) || user.role !== 'user') throw new Error('最后一组消息不是用户输入 + 正文')
     const expectedTurn = Number(msgs[assistantIndex].turn)
     if (Number(requestedTurn) > 0 && Number(requestedTurn) !== expectedTurn) throw new Error('回退目标已经变化，请刷新后确认实际轮次')
@@ -1084,8 +1095,8 @@ export function createRoundHistory({
     if (!changed || changed.revision !== revision) return undefined
     const checkpointHead = await chats.rowsAt(chat.id, target.beforeRevision, [])
     if (!checkpointHead || checkpointHead.chat._storageRevision !== target.beforeRevision || checkpointHead.messageCount > count) return undefined
-    const checkpointCount = checkpointHead.messageCount, inputIndex = assistantIndex - 1
-    const checkInput = checkpointCount === assistantIndex && str(user.source?.rpcId).trim() !== ''
+    const checkpointCount = checkpointHead.messageCount
+    const checkInput = checkpointCount === inputIndex + 1 && str(user.source?.rpcId).trim() !== ''
     const restoredIndices = changed.indices.filter(i => i < checkpointCount)
     const readIndices = checkInput && !restoredIndices.includes(inputIndex) ? [...restoredIndices, inputIndex] : restoredIndices
     const restoredRows = readIndices.length ? await chats.rowsAt(chat.id, target.beforeRevision, readIndices) : { chat: checkpointHead.chat, denseMessages: true }

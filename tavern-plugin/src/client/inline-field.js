@@ -96,7 +96,7 @@ function overlayInstall() {
         top.close("outside");
     }, true);
     // Bubble phase: a popup's own Esc handling (an inline edit being cancelled, a menu returning focus) runs first.
-    document.addEventListener("keydown", function (event) { if (event.key === "Escape" && !event.defaultPrevented) overlayEscape(event); });
+    document.addEventListener("keydown", function (event) { if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229) overlayEscape(event); });
 }
 function overlayPush(entry) {
     overlayInstall(); overlayStack.push(entry);
@@ -189,7 +189,7 @@ function useInlinePopup({ focusSelector, alignEnd = false } = {}) {
         if (first && first.focus) first.focus({ preventScroll: true });
     }, [open, floating, Boolean(place)]);
     const keys = event => {
-        if (!open) return;
+        if (!open || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229) return;
         if (event.key === "Escape") { event.stopPropagation(); event.preventDefault(); close(true); }
         else if (event.key === "Tab") { if (floating && pop.current && pop.current.contains(event.target)) { event.preventDefault(); close(true); } else close(false); }
     };
@@ -204,9 +204,11 @@ function useInlinePopup({ focusSelector, alignEnd = false } = {}) {
 }
 // ↑ ↓ Home End walk a menu's items.
 function inlineMenuKeys(event) {
+    if (event.defaultPrevented || event.isComposing || event.nativeEvent?.isComposing || event.keyCode === 229 ||
+        !["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
     const items = [...event.currentTarget.querySelectorAll('[role^="menuitem"]:not(:disabled)')], i = items.indexOf(document.activeElement), n = items.length;
     const next = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: n - 1 }[event.key];
-    if (next === undefined || !n) return;
+    if (!n) return;
     event.preventDefault(); items[(next + n) % n].focus();
 }
 function inlineNumberProblem(text, p, name) {
@@ -675,13 +677,24 @@ function EmptyState(props) {
         h("span", { className: "fork-empty-text" }, line),
         clear ? h("button", { type: "button", className: "fork-empty-action", onClick: e => { if (e && e.stopPropagation) e.stopPropagation(); p.onClear(); } }, clear) : (quiet ? null : (p.action || null)));
 }
-// the one switch — the only native checkbox (role=switch) in the client,
+// the one switch — the native checkbox with role=switch,
 // here at the outer level so the panels' SwitchRow and the chat-side settings rows (调试视图, card scripts)
 // share it. <Switch checked onChange(bool) label id title disabled className bare>: `bare` returns the input alone for a
 // row that wraps it in its own <label> (SwitchRow); otherwise the chat skin, <label.dsh-tavern-settings-switch> input + track.
 function Switch(props) {
     const h = React.createElement, p = props || {};
-    const input = h("input", { id: p.id, type: "checkbox", role: "switch", "aria-label": p.label, checked: !!p.checked, disabled: !!p.disabled, onChange: e => p.onChange(e.target.checked) });
+    // Saving temporarily disables every switch in the section. A native disabled
+    // checkbox drops keyboard focus to the page. Keep just the focused desktop
+    // control in the tab order until the user leaves it, without allowing writes.
+    const [keepFocus, setKeepFocus] = React.useState(false);
+    const input = h("input", {
+        id: p.id, type: "checkbox", role: "switch", "aria-label": p.label, checked: !!p.checked,
+        disabled: !!p.disabled && !keepFocus,
+        "aria-disabled": p.disabled && keepFocus || undefined,
+        onFocus: e => setKeepFocus(e.currentTarget.matches(":root[data-dsh-desktop-ui] :is(.dsh-session-settings, .dsh-tavern-global-settings, .dsh-tavern-rx-switch) input")),
+        onBlur: () => setKeepFocus(false),
+        onChange: e => { if (!p.disabled) p.onChange(e.target.checked); }
+    });
     if (p.bare) return input;
     return h("label", { className: "dsh-tavern-settings-switch" + (p.className ? " " + p.className : ""), title: p.title || undefined }, input, h("span", { className: "dsh-tavern-settings-track", "aria-hidden": true }));
 }

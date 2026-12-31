@@ -1,3 +1,4 @@
+import { storyRoundInputIndex } from './player-input-content.js'
 import { settlementTurn } from './chat-session-state.js'
 import { collectMvuHelperContext } from './mvu-background-settlement.js'
 import { applyMvuSettlementEffect } from './mvu-settlement-effect.js'
@@ -15,6 +16,22 @@ import { resolveTurnGuides } from './turn-guides.js'
 
 function str(value) {
   return typeof value === 'string' ? value : (value === undefined || value === null ? '' : String(value))
+}
+
+function canReplayPendingSubmission(snapshot, { delivery, receipt }) {
+  if (!delivery) {
+    // Before delivery checkpoints existed, a wait receipt stored the original submission.
+    return receipt?.status === 'pending' && receipt.summary === '等待本地 MVU 执行器恢复'
+  }
+  if (delivery.proposalStage === 'raw') return true
+  if (delivery.version !== 1 || delivery.proposalStage !== undefined
+    || delivery.taskId !== delivery.operationId || receipt?.status !== 'pending') return false
+  // A committed first defer replaced the checkpoint with the original submission. Later
+  // attempts could have replayed a processed checkpoint or left accepted segments out of the save.
+  const operation = snapshot.timeline?.operations?.[delivery.operationId]
+  if (operation?.kind !== 'agent' || operation.role !== 'settlement' || operation.status !== 'deferred'
+    || operation.committedRevision !== delivery.revision) return false
+  return str(receipt.diagnosticId).endsWith(delivery.provider?.owner ? ':resume' : ':attempt-1')
 }
 
 // Everything one settlement turn knows about official MVU variables
@@ -39,6 +56,16 @@ export function createMvuSettlementEngine(deps) {
   // Returns { deferred: true } when the card runtime must apply the submission first.
   async function run({ snapshot, taskRun, card, signal, trace, backgroundTasksSettings, mvuTarget }) {
     const { mvuSettlement, mvuUpdateRules, backgroundModelSelection, tavernScriptDispatch } = deps
+    const { pendingSubmission, delivery } = mvuTarget.message.mvu
+    if (delivery && (delivery.branchId !== taskRun.basedOn.branchId || delivery.revision !== taskRun.basedOn.revision
+      || delivery.lifecycleRevision !== Number(snapshot.tavernHelperLifecycleRevision || 0) || delivery.swipeId !== mvuTarget.swipeId)) throw new Error('MVU 任务目标已过期，旧任务未执行')
+    if (!delivery?.prepared && pendingSubmission && !canReplayPendingSubmission(snapshot, mvuTarget.message.mvu)) {
+      const summary = '旧版暂缓记录无法确认变量操作是否已处理。正文和已保存的变量已保留，请重试本轮变量结算。'
+      throw Object.assign(new Error(summary), { mvuReceipt: {
+        version: 1, status: 'interrupted', summary, changes: [], sideEffects: [], failures: []
+      } })
+    }
+    let providerOwner = delivery?.provider?.owner || null
     if (!mvuTarget.message.mvuBaseline || mvuTarget.message.mvuBaseline.swipeId !== mvuTarget.swipeId) {
       mvuTarget.message.mvuBaseline = { swipeId: mvuTarget.swipeId, variables: structuredClone(mvuTarget.variables) }
       await taskRun.checkpointMessage(mvuTarget.messageId, function (draft, target) {
@@ -58,6 +85,7 @@ export function createMvuSettlementEngine(deps) {
           branchId: taskRun.basedOn.branchId, revision: taskRun.basedOn.revision,
           lifecycleRevision: Number(snapshot.tavernHelperLifecycleRevision || 0),
           swipeId: mvuTarget.swipeId,
+          proposalStage: prepared ? 'prepared' : 'raw',
           ...(providerOwner ? { provider: { owner: providerOwner } } : {}),
           ...(prepared ? { prepared: structuredClone({ submission: prepared.submission, receipt: prepared.receipt, effect: prepared.effect, ...(providerOwner ? { providerOwner } : {}) }) } : {})
         }
@@ -69,9 +97,15 @@ export function createMvuSettlementEngine(deps) {
       .at(-1) || null
     const persistedDamper = matchingFrame?.source?.narrativeDamper || null
     const activeDamper = deps.narrativeDamper?.activeRuling?.(snapshot.id, turnNumber)?.ruling || persistedDamper
-    const turnUserMessage = Array.isArray(snapshot.messages)
-      ? snapshot.messages.slice(0, mvuTarget.messageId).findLast(message => message?.role === 'user')
-      : null
+    const inputIndex = storyRoundInputIndex(snapshot.messages, mvuTarget.messageId)
+    const preceding = snapshot.messages[inputIndex]
+    const precedingUser = preceding?.role === 'user' ? preceding
+      : snapshot.messages.slice(0, mvuTarget.messageId).findLast(message => message?.role === 'user')
+    const roundInputs = preceding?.inputTurn && preceding.inputTurn === mvuTarget.message.turn
+      ? snapshot.messages.slice(inputIndex, mvuTarget.messageId)
+      : precedingUser ? [precedingUser] : []
+    const turnUserMessage = roundInputs[0]
+    const playerTexts = roundInputs.map(message => projectAgentMessageText(message, { charName: card?.name, macroState: snapshot.macroState }))
     const parsedDebugUser = parseDebugPrefix(turnUserMessage?.sourceText ?? turnUserMessage?.text)
     const debugDirective = matchingFrame?.source?.debugDirective
       || (parsedDebugUser.active
@@ -103,6 +137,7 @@ export function createMvuSettlementEngine(deps) {
     if (playerAction && !mvuControllers.some(c => c.owner === playerAction.owner && c.tick)) throw new Error('行动插件未启用，请恢复插件后重新结算')
     const settlementInput = {
       ...(playerAction ? { playerAction } : {}),
+      toolSettlementResults: mvuTarget.message.toolSettlementResults,
       onSubmission: submission => saveDelivery(submission),
       onPrepared: prepared => saveDelivery(prepared.submission, prepared),
       guidance: mvuTarget.message.mvu.guidance || '',
@@ -122,6 +157,7 @@ export function createMvuSettlementEngine(deps) {
       storyText: projectAgentMessageText(mvuTarget.message, { charName: card && card.name, macroState: snapshot.macroState }),
       currentVariables: mvuTarget.variables,
       helperContext: collectMvuHelperContext(snapshot.messages, mvuTarget.messageId),
+      ...(roundInputs.length > 1 ? { playerInputs: playerTexts } : {}),
       // The reply's baseline holds the variables of the last settled reply: tool results of the turns after it are written
       // now, so a reply whose settlement never saved has its values written with the next one.
       toolResults: await deps.turnToolResults?.(snapshot, toolTurns) || [],
@@ -146,11 +182,6 @@ export function createMvuSettlementEngine(deps) {
       previousDamperReport: mvuTarget.message.mvu?.receipt?.damper || null,
       webSearchEnabled: snapshot.webSearchEnabled === true
     }
-    const pendingSubmission = mvuTarget.message.mvu && mvuTarget.message.mvu.pendingSubmission
-    const delivery = mvuTarget.message.mvu?.delivery
-    let providerOwner = delivery?.provider?.owner || null
-    if (delivery && (delivery.branchId !== taskRun.basedOn.branchId || delivery.revision !== taskRun.basedOn.revision
-      || delivery.lifecycleRevision !== Number(snapshot.tavernHelperLifecycleRevision || 0) || delivery.swipeId !== mvuTarget.swipeId)) throw new Error('MVU 任务目标已过期，旧任务未执行')
     async function assertProviderActive(owner, stage) {
       if (!owner) return
       const active = await deps.pluginApi?.mvuProviderActive?.({ gameId: snapshot.sessionId, owner })
@@ -180,8 +211,7 @@ export function createMvuSettlementEngine(deps) {
       const provider = deps.pluginApi?.mvuProvider
       let provided = null
       if (typeof provider === 'function') {
-        const playerMessage = snapshot.messages.slice(0, mvuTarget.messageId).findLast(message => message?.role === 'user')
-        const playerInput = playerMessage ? projectAgentMessageText(playerMessage, { charName: card?.name, macroState: snapshot.macroState }) : ''
+        const playerInput = playerTexts.filter(Boolean).join('\n')
         provided = await provider({
           gameId: snapshot.sessionId, turn: settlementInput.turn,
           input: playerInput, storyText: settlementInput.storyText,

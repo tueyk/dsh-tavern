@@ -34,12 +34,14 @@ function createPresentationQueue(limit = 2) {
 
 const TAVERN_WS_RPC_PATH = '/api/dsh-tavern/ws';
 const MAX_TAVERN_WS_RPC_CHARS = 4 * 1024 * 1024;
-const HTTP_ONLY_TAVERN_RPC_METHODS = new Set(['getAssetPackPresentation', 'getStagePhonePresentation']);
+// A suspended socket may still look open on wake. Start graph sync on HTTP rather than replaying a lost sync.
+const HTTP_ONLY_TAVERN_RPC_METHODS = new Set(['getAssetPackPresentation', 'getStagePhonePresentation', 'pagePluginGraph']);
 
 function isIdempotentTavernRpc(method) {
     if (!method || typeof method !== 'string') return false;
     if (/^(?:get|list|read|search|inspect|check|verify|preview|resolve|describe|collect|export|count|has)[A-Z]/.test(method)) return true;
-    return method === 'syncSession' || method === 'pluginTurnState' || method === 'pluginState' || method === 'sceneImageStatus';
+    return method === 'syncSession' || method === 'pluginTurnState' || method === 'pluginState' || method === 'sceneImageStatus'
+        || method === 'pagePluginGraph' || method === 'cardPluginScopes';
 }
 
 function makeRpcAbortError(signal) {
@@ -253,6 +255,7 @@ function createTavernWsRpcClient(options = {}) {
                 sendSubscription(ws, subId, sub);
             }
             settleOpenWaiters(ws);
+            options.onOpen?.();
         };
         const onMessage = function (event) { handleMessage(ws, event); };
         const onCloseOrError = function () { retireSocket(ws, true); };

@@ -1,4 +1,5 @@
 import { bodyGenerationFailure } from './body-generation-failure.js'
+import { bindForegroundPluginResults } from './foreground-plugin-results.js'
 import { closeBodyOperationAsTerminal, retireUncommittedBodyPlaceholders } from './story-timeline.js'
 import { extractForegroundStoryChoices } from './candidate-generation.js'
 import { stripStyleReferenceMarkup } from './style-reference-protocol.cjs'
@@ -86,7 +87,7 @@ function commitFor(chat, turn) {
 function commitForRequest(chat, requestId) {
   const target = str(requestId).trim()
   if (!target || !isObj(chat.nativeCommits)) return null
-  return Object.values(chat.nativeCommits).find(v => isObj(v) && str(v.requestId).trim() === target) || null
+  return Object.values(chat.nativeCommits).find(v => isObj(v) && (str(v.requestId).trim() === target || (Array.isArray(v.additionalRequestIds) && v.additionalRequestIds.includes(target)))) || null
 }
 
 function rememberCommit(chat, turn, value, before, now) {
@@ -723,7 +724,11 @@ export function createTurnOrchestrator(options) {
         : { instruction: debugPrefix.instruction }
     }
     if (capabilityUpdate?.record) source.foregroundCapabilityUpdate = capabilityUpdate.record
-    if (typeof options.bodyGeneration === 'function') source.bodyGeneration = await (options.prepareBodyGeneration || options.bodyGeneration)(input.sessionId)
+    if (typeof options.prepareBodyGeneration === 'function') {
+      source.bodyGeneration = await options.prepareBodyGeneration(input.sessionId, { selected: input.bodyGeneration, signal: input.signal })
+    } else if (input.bodyGeneration || typeof options.bodyGeneration === 'function') {
+      source.bodyGeneration = input.bodyGeneration ?? await options.bodyGeneration(input.sessionId)
+    }
     if (typeof options.activeDamperRuling === 'function') {
       const activeDamper = options.activeDamperRuling(chat.id, turn)
       if (activeDamper?.ruling) source.narrativeDamper = clone(activeDamper.ruling)
@@ -861,7 +866,7 @@ export function createTurnOrchestrator(options) {
   }
 
   async function persistFinalized(input) {
-    const scoped = await finalizeAppend(input)
+    const scoped = input.additionalUserInputs?.length ? null : await finalizeAppend(input)
     if (scoped !== null) return scoped
     const chat = await store.chatForSession(input.sessionId)
     if (chat === undefined) return { saved: false, reason: 'unbound' }
@@ -976,6 +981,21 @@ export function createTurnOrchestrator(options) {
       throw new Error('正文生成期间剧情状态已变化，本轮结果已作废')
     }
     const userText = str(input.userText).trim(), attachments = inputAttachments(input.userContent), mode = chat.mode || 'story'
+    const seenRequests = new Set(requestId ? [requestId] : [])
+    const additionalUsers = (input.additionalUserInputs || []).flatMap(message => {
+      const rpcId = str(message.source?.rpcId).trim()
+      if (rpcId && (seenRequests.has(rpcId) || commitForRequest(chat, rpcId))) return []
+      if (rpcId) seenRequests.add(rpcId)
+      const content = Array.isArray(message.content) ? message.content : []
+      const text = content.filter(block => block?.type === 'text').map(block => str(block.text)).join('\n').trim()
+      const files = inputAttachments(content)
+      if (!text && !files.length) return []
+      return [{
+        role: 'user', text, native: true, inputTurn: turn, ts: now(),
+        ...(rpcId ? { source: { kind: 'user', rpcId } } : { id: message.id }),
+        ...(files.length ? { inputAttachments: files } : {})
+      }]
+    })
     const rawAssistantText = str(input.assistantText).trim()
     const frame = Object.values(chat.foregroundFrames || {}).findLast(i => Number(i.turn) === turn)
     const pluginBody = input.pluginBodyGeneration === true || frame?.source?.bodyGeneration?.mode?.startsWith('plugin-')
@@ -1082,13 +1102,14 @@ export function createTurnOrchestrator(options) {
       chat, operationId: operation.id, basedOn: operation.basedOn, outcome: { status: 'success' },
       apply(draft) {
         if (mode === 'script') {
-          const committed = scripts.transition({ script: playScript, state: draft.scriptState, event: { kind: 'commit', userText, nativeTurn: turn } })
+          const committed = scripts.transition({ script: playScript, state: draft.scriptState, event: { kind: 'commit', userText: input.projectedUserText ?? userText, nativeTurn: turn } })
           draft.scriptState = committed.state; scriptReference = committed.reference; before.scriptRevision = committed.revision
         }
         if (userText !== '' || attachments.length) {
           const savedAttachments = attachments.length ? attachments : currentUser?.inputAttachments
           const userMessage = {
             role: 'user', text: userText, ts: now(), native: true,
+            ...(additionalUsers.length ? { inputTurn: turn } : {}),
             ...(requestId ? { source: { kind: 'user', rpcId: requestId } } : {}),
             ...(savedAttachments?.length ? { inputAttachments: clone(savedAttachments) } : {})
           }
@@ -1108,6 +1129,7 @@ export function createTurnOrchestrator(options) {
         }
         delete draft.promptTemplateInput
         const persistedToolResults = !adopted ? normalizeForegroundToolResults(input.foregroundToolResults) : []
+        const pluginResults = !adopted && !input.incomplete ? bindForegroundPluginResults(input.pluginResults, chat) : []
         const persistedWorldbookEntries = !adopted
           ? mergeWorldbookHistoryEntries(
               frame?.source?.worldBook?.automaticEntries,
@@ -1124,6 +1146,7 @@ export function createTurnOrchestrator(options) {
           ...(hostRegex ? { bodyHostRegexApplied: true } : {}),
           ...(generated?.regexScripts !== undefined || generated?.projectionWarning ? { bodyPluginProjection: true } : {}),
           ...(persistedToolResults.length > 0 ? { foregroundToolResults: persistedToolResults } : {}),
+          ...(pluginResults.length > 0 ? { toolSettlementResults: pluginResults } : {}),
           ...(persistedWorldbookEntries.length > 0 ? { worldbookEntries: persistedWorldbookEntries } : {}),
           ...(input.incomplete === true ? { incomplete: true, incompleteReason: str(input.incompleteReason) || '这次生成被中断，保留了已生成的部分正文' } : {}),
           ...(validAnchor(input.nativeAnchor) && input.nativeAnchor.turn === turn ? { nativeAnchor: { ...input.nativeAnchor } } : {})
@@ -1145,10 +1168,19 @@ export function createTurnOrchestrator(options) {
         }
         if (!adopted && persistedDamperOutcome) assistantMessage.narrativeDamper = [clone(persistedDamperOutcome)]
         commitMessageRow(draft, placeholder?.assistantIndex, assistantMessage)
+        if (additionalUsers.length) {
+          // Replace provisional rows left by old clients at the admitted position.
+          const stale = new Set(additionalUsers.map(row => row.source?.rpcId).filter(Boolean))
+          draft.messages = draft.messages.filter(row => !(row.placeholder && row.role === 'user' && stale.has(row.source?.rpcId)))
+          draft.messages.splice(draft.messages.indexOf(assistantMessage), 0, ...additionalUsers)
+        }
         if (!adopted) { draft.settleStatus = 'pending'; draft.settleError = null }
         draft.foregroundError = null
         draft.presentationWarnings = Array.isArray(reply.warnings) ? clone(reply.warnings) : []
-        rememberCommit(draft, turn, { mode, userText, requestId, scriptReference, ...(placeholder ? { messageIndex: placeholder.assistantIndex, userIndex: placeholder.userIndex } : {}) }, before, now)
+        const coordinates = additionalUsers.length
+          ? { messageIndex: draft.messages.indexOf(assistantMessage), additionalRequestIds: additionalUsers.map(row => row.source?.rpcId).filter(Boolean) }
+          : placeholder ? { messageIndex: placeholder.assistantIndex, userIndex: placeholder.userIndex } : {}
+        rememberCommit(draft, turn, { mode, userText, requestId, scriptReference, ...coordinates }, before, now)
       }
     })
     chat = completed.chat
@@ -1241,12 +1273,12 @@ export function createTurnOrchestrator(options) {
     return changed
   }
 
-  async function foregroundTools(sessionId) {
+  async function foregroundTools(sessionId, bodyGeneration) {
     const chat = store.headerForSession
       ? await store.headerForSession(sessionId, ['mode', 'cardPath', 'usedModTools', 'webSearchEnabled', 'storyOutputToolCall', 'disabledForegroundTools', 'backgroundTasks'])
       : await (store.stateForSession || store.chatForSession)(sessionId)
     if (!chat) return { visible: [], callable: [] }
-    const mode = chat.mode || 'story', bodyMode = (await options.bodyGeneration?.(sessionId))?.mode, pluginGeneration = bodyMode?.startsWith('plugin-')
+    const mode = chat.mode || 'story', bodyMode = (bodyGeneration ?? await options.bodyGeneration?.(sessionId))?.mode, pluginGeneration = bodyMode?.startsWith('plugin-')
     const outputToolCall = !pluginGeneration && (await options.storyToolCall?.(chat)) === true
     const inputToolCall = (await options.storyInputToolCall?.()) === true
     const storyTools = storyToolCallEnabled(chat, outputToolCall || inputToolCall) ? [STORY_SUBMIT_TOOL_NAME] : []
@@ -1286,7 +1318,7 @@ export function createTurnOrchestrator(options) {
   return Object.freeze({
     appendUser, prepare, preview: input => prepare({ ...(input || {}), preview: true }),
     saveChanges, stageChanges, finalize, recordFailure, discard,
-    visibleTools: async sessionId => (await foregroundTools(sessionId)).visible,
+    visibleTools: async (sessionId, bodyGeneration) => (await foregroundTools(sessionId, bodyGeneration)).visible,
     callableTools: async sessionId => (await foregroundTools(sessionId)).callable,
     modeFor
   })

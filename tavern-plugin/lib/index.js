@@ -39,7 +39,8 @@ import { createPluginDataStore } from './domain/plugin-data-store.js'
 import { createPluginAssets } from './domain/plugin-assets.js'
 import { createPluginPackAssets } from './domain/plugin-pack-assets.js'
 import { registerModelStreamHooks } from './hooks/model-stream.js'
-import { registerTurnLifecycleHooks } from './hooks/turn-lifecycle.js'
+import { bindPlayerInbox, registerTurnLifecycleHooks } from './hooks/turn-lifecycle.js'
+import { createPaperTheater } from './paper-theater/service.js'
 import { createForegroundWorldbookLimit } from './domain/foreground-worldbook-limit.js'
 import { registerAndroidNativeEventBridge } from './android-native-events.js'
 import { isSurfaceEditTurn, reserveStoryTurns, sessionScanState } from './domain/session-events.js'
@@ -53,6 +54,7 @@ import { registerSkillTools } from './tools/skills.js'
 import { hasSessionFileAttachments, registerAttachmentTools } from './tools/attachments.js'
 import { registerCardReadingTools } from './tools/card-reading.js'
 import { registerCardCoverTools } from './tools/card-cover.js'
+import { registerPaperWidgetTools } from './tools/paper-widget.js'
 import { registerCardMigrationTools } from './tools/card-migration.js'
 import { createCardValidationCheck } from './tools/card-validation-check.js'
 import { createSkillGatedTools } from './domain/skill-gated-tools.js'
@@ -255,7 +257,7 @@ import { modStageContributions } from './domain/mods/stage-contributions.js'
 import {createOptionalStage} from './optional-stage.js'
 import {createStageSwitch} from './stage-switch.js'
 import {createAssetEngineSettings} from './asset-engine-settings-owner.js'
-import { readCardAssetExtension } from './domain/card-asset-bindings.js'
+import { readCardAssetExtension, cardAssetRawOperations } from './domain/card-asset-bindings.js'
 import { activeStageSkin } from './domain/card-stage-settings.js'
 import {createForegroundCapabilities} from './domain/foreground-capabilities.js'
 import { createTavernScriptHostAdapter } from './domain/tavern-script-host-adapter.js'
@@ -1091,6 +1093,7 @@ export async function apply(ctx, config) {
   }
   conversationRegistry = createTavernConversationRegistry({
     trace: requestPerformance,
+    onSessionBound: chat => bindPlayerInbox(chat, agentRegistry, isBackgroundSession),
     // History lists each game under its card's current name (the cached catalogue summary).
     cardName: async cardPath => (await cardSummaries.read(cardPath)).name,
     isDeleted: chatId => deletedChatIds.has(chatId),
@@ -1298,6 +1301,30 @@ export async function apply(ctx, config) {
   // An open page asks for the browser halves of the plugins Tavern just enabled or removed (page-plugin-graph.js).
   const pagePluginGraph = createPagePluginGraph({ modules: () => ctx.get('clientModules'), sync: cardPluginRuntime.syncIfChanged || cardPluginRuntime.sync, pluginsDir: userPluginPaths(dataRoot).plugins, cardPlugins })
   // tavernUi.packAssetUrl: a card plugin's files from the 其他 folders of the packs its card binds.
+  const paperTheater = createPaperTheater({
+    store: profileData,
+    cardFor: async sessionId => (await chatHeaderForSession(sessionId, ['cardPath']))?.cardPath,
+    bindings: async cardPath => (await cardStageExtension(cardPath))?.assetBindings.boundPackIds || [],
+    library: () => ctx.get('assetLibrary'),
+    getAssetGeneration: () => assetGeneration,
+    ensureLibrary: async () => {
+      await stageSwitch.ensure()
+      return ctx.get('assetLibrary')
+    },
+    bindPack: async (cardPath, packId) => {
+      const card = await readCardWorkspace(cardPath)
+      if (!card) throw new Error('找不到当前人物卡')
+      const extension = readCardAssetExtension(card.raw)
+      const current = extension?.assetBindings?.boundPackIds || []
+      if (current.includes(packId)) return
+      const expectedAssetRevision = cardAssetWorkspaceRevision(card)
+      const rawOperations = cardAssetRawOperations(card.raw, {
+        assetBindings: { boundPackIds: [...current, packId] }
+      })
+      await updateCard(cardPath, {}, undefined, rawOperations, { expectedAssetRevision })
+      await dialogueBubbles.sync(worldBooks, cardPath)
+    }
+  })
   const pluginPackAssets = createPluginPackAssets({ scope: () => cardPlugins.scope(), library: () => ctx.get('assetLibrary'),
     boundPackIds: async cardPath => (await cardStageExtension(cardPath))?.assetBindings.boundPackIds || [] })
   const cardPluginUploads = createUploads({ root: path.join(tmpdir(), 'dsh-card-plugin-update', castAssets.keyOf(dataRoot)), maxAgeMs: 10 * 60 * 1000 })
@@ -2345,8 +2372,9 @@ export async function apply(ctx, config) {
     notifyPluginTimeline: (...args) => notifyPluginTimeline(...args),
   })
   pluginApi = pluginApiBridge.pluginApi
+  ctx.on('tools/result', pluginApi.foregroundPluginResults.observe, { global: true })
   const { resolveGalleryContext, figureRecords, figureImageExtras } = pluginApiBridge
-  const pluginBodyGeneration = createPluginBodyGeneration({ chatForSession, routeChatForSession: sessionId => chatHeaderForSession(sessionId, ['mode', 'foregroundFrames', 'timeline']), readRevision: readChatRevision,
+  const pluginBodyGeneration = createPluginBodyGeneration({ chatForSession, routeChatForSession: sessionId => chatHeaderForSession(sessionId, ['mode', 'foregroundFrames', 'timeline', 'regenInProgress', 'regenRecovery']), readRevision: readChatRevision,
     updateChat, settings: readTavernSettings, providers: pluginApi.bodyGenerators,
     writingPreparationFor: pluginApi.writingPreparation.forGame,
     isWorldbookPath: playWorldbooks.files.ownsPath,
@@ -2667,7 +2695,7 @@ export async function apply(ctx, config) {
     }),
     // Either direction needs submit_story declared: output to submit this turn,
     // input because the replayed history calls name that tool.
-    prepareBodyGeneration: sessionId => prepStage('prep.stagePre', () => pluginBodyGeneration.prepare(sessionId)),
+    prepareBodyGeneration: (sessionId, options) => prepStage('prep.stagePre', () => pluginBodyGeneration.prepare(sessionId, options)),
     extractForegroundChoices: extractConfiguredForegroundChoices,
     bodyGeneration: sessionId => pluginBodyGeneration.route(sessionId),
     activeDamperRuling: (chatId, turn) => narrativeDamper.activeRuling(chatId, turn),
@@ -2827,6 +2855,7 @@ export async function apply(ctx, config) {
   const { regenerate: nativeRegenBody, regenerateWithProvider, switchReplyVersion, recover: recoverRegeneration, rollback: rollbackTurn, rollbackTo: rollbackToTurn, interrupt: interruptTurn, undoRollback: undoRollbackTurn } = createRoundHistory({
     chatBackedPlay: true,
     toolNetworkFor: name => pluginApi.toolNetworkFor(name),
+    collectPluginResults: pluginApi.foregroundPluginResults.collect,
     extractWorldbookReadEntries: (session, turn) => playWorldbooks.extractTurnReadEntries(session, turn),
     diagnostics: mvuDiagnostics,
     extractForegroundChoices: extractConfiguredForegroundChoices,
@@ -2865,7 +2894,7 @@ export async function apply(ctx, config) {
     // replaced. A matching frame can be reused; a changed material returns a new
     // key and the preview rebuilds it.
     prepareRegenerationFrameCache: createRegenerationFrameCache({
-      pluginBodyGeneration, readTavernSettings, resolveChatRuntimePreset, playWorldbooks,
+      readTavernSettings, resolveChatRuntimePreset, playWorldbooks,
       projectPluginTurnContext, pluginApi, readPromptTemplateGlobalVariables, readCardExtensions, runtimePrompt
     }),
     prepareRegenerationReply: async ({ text, hostRegex, regexChat, pluginRegexScripts, projectionWarning }) =>
@@ -3396,6 +3425,7 @@ export async function apply(ctx, config) {
   cardRecoveryTimer.unref?.()
   ctx.effect(() => () => clearTimeout(cardRecoveryTimer), 'dsh-tavern: deferred card update recovery')
   // The reading voice of tavernUi.playReading (story-reading.js): a library figure, or the one 旁白声音 points at when none is given.
+  rpcHandlers.paperTheater = paperTheater.request
   rpcHandlers.openReadingVoice = async args => speech.openReading(args && Object.hasOwn(args, 'figure') ? args.figure : undefined)
   rpcHandlers.resolveSpeakerColors = async (args, method, serverTemplate, authority) => {
     if (serverTemplate || !authority?.origin) throw new Error('Authenticated same-origin carrier required')
@@ -3584,6 +3614,7 @@ export async function apply(ctx, config) {
     exposeHandler: handle => { tavernHttpHandle = handle },
     pluginAssets: createPluginAssets({ pluginsDir: userPluginPaths(dataRoot).plugins }),
     pluginPackAssets,
+    paperTheater,
     dispatch,
     fileResources,
     helperHistoryAccess,
@@ -3638,7 +3669,7 @@ export async function apply(ctx, config) {
   }
 
   const skillGatedTools = createSkillGatedTools({ pluginSkills: name => pluginApi.toolSkillsFor(name) })
-  const controlledToolNames = new Set([...modTools.map(tool => tool.name), STORY_SUBMIT_TOOL_NAME, STORY_CONTEXT_TOOL_NAME, STORY_GENERATE_TOOL_NAME, 'tavern_read_variables', QUERY_LOREBOOK_TOOL, ...WORLDBOOK_ACCESS_TOOLS, ...CARD_MEMORY_TOOLS, 'bash', 'pwsh', ...dshFileToolNames, USE_SKILL_TOOL, READ_ATTACHMENT_TOOL, 'skill', 'tavern_read_skill_reference', 'tavern_read_skill', 'web_search', 'web_fetch', 'tavern_save_skill', ...cordisToolNames, 'tavern_read_card', 'tavern_replace_card_text', 'tavern_apply_mvu', 'tavern_read_play_chat', ...WORKBENCH_GUIDE_TOOLS, 'tavern_read_script', 'tavern_style_reference', 'tavern_recall_history', 'worldbook_search', ...WORKBENCH_RUNTIME_TOOLS, WORKBENCH_LOREBOOK_TOOL, 'tavern_preset', 'tavern_copy_card', 'tavern_set_card_cover', 'tavern_audit_card', 'tavern_pack_dshcard', 'tavern_update_card', 'tavern_validate_card', 'tavern_json'])
+  const controlledToolNames = new Set([...modTools.map(tool => tool.name), STORY_SUBMIT_TOOL_NAME, STORY_CONTEXT_TOOL_NAME, STORY_GENERATE_TOOL_NAME, 'tavern_read_variables', QUERY_LOREBOOK_TOOL, ...WORLDBOOK_ACCESS_TOOLS, ...CARD_MEMORY_TOOLS, 'bash', 'pwsh', ...dshFileToolNames, USE_SKILL_TOOL, READ_ATTACHMENT_TOOL, 'skill', 'tavern_read_skill_reference', 'tavern_read_skill', 'web_search', 'web_fetch', 'tavern_save_skill', ...cordisToolNames, 'tavern_read_card', 'tavern_replace_card_text', 'tavern_apply_mvu', 'tavern_read_play_chat', ...WORKBENCH_GUIDE_TOOLS, 'tavern_read_script', 'tavern_style_reference', 'tavern_recall_history', 'worldbook_search', ...WORKBENCH_RUNTIME_TOOLS, WORKBENCH_LOREBOOK_TOOL, 'tavern_preset', 'tavern_copy_card', 'tavern_set_card_cover', 'tavern_paper_widget', 'tavern_audit_card', 'tavern_pack_dshcard', 'tavern_update_card', 'tavern_validate_card', 'tavern_json'])
   const foregroundStrategies = createForegroundOrchestrationStrategies({
     nativePlay: {
       keepTransientFramesOffSurface: true,
@@ -3648,6 +3679,7 @@ export async function apply(ctx, config) {
       foregroundCandidatePrompt: async chat => chat?.backgroundTasks?.foregroundCandidates === true
         ? foregroundCandidatePrompt(chat, await readExpandedCandidates(chat)) : '',
       bodyGeneration: sessionId => pluginBodyGeneration.route(sessionId),
+      selectBodyGeneration: pluginBodyGeneration.select,
       historyToolCall: async () => (await readTavernSettings()).storyInputToolCall,
       // Output side: whether a new body must be submitted through the tool.
       storyOutputToolCall: readStoryOutputToolCall,
@@ -3698,8 +3730,8 @@ export async function apply(ctx, config) {
           }
         }))
       },
-      visibleTools: async function (sessionId, chat) {
-        const names = await turnOrchestrator.visibleTools(sessionId)
+      visibleTools: async function (sessionId, chat, bodyGeneration) {
+        const names = await turnOrchestrator.visibleTools(sessionId, bodyGeneration)
         const session = sessionStore.get(sessionId) || agentRegistry.get(sessionId)?.session
         const mode = chat?.mode || await turnOrchestrator.modeFor(sessionId)
         const withAttachment = groupOfMode(mode) === 'play' && hasSessionFileAttachments({ chat, session }) && !names.includes(READ_ATTACHMENT_TOOL)
@@ -3827,9 +3859,11 @@ export async function apply(ctx, config) {
   })
   registerOpencodeSessionHook(ctx)
   registerTurnLifecycleHooks({
+    appendReading: paperTheater.append,
     foregroundWorldbookLimit,
     pluginBodyGeneration,
     toolNetworkFor: name => pluginApi.toolNetworkFor(name),
+    collectPluginResults: pluginApi.foregroundPluginResults.collect,
     extractWorldbookReadEntries: (session, turn) => playWorldbooks.extractTurnReadEntries(session, turn),
     followScriptBinding: boundScriptActivation.follow,
     turnStarted: (sessionId, turn) => storyEvents.emit('turn-started', { sessionId, turn }),
@@ -3838,6 +3872,7 @@ export async function apply(ctx, config) {
     autoChoices,
     backgroundAgentRunner,
     hookChatForSession,
+    chatHeaderForSession,
     clearRuntimePresetRequestState,
     contentText,
     ctx,
@@ -3969,6 +4004,7 @@ export async function apply(ctx, config) {
     })
 
     registerCardCoverTools({ chatForSession, fileResources, presentCardText, str, tools })
+    registerPaperWidgetTools({ chatForSession, paperTheater, str, tools })
     registerCardMigrationTools({ chatForSession, fileResources, readCardWorkspace, str, tools })
 
     registerPlayChatTool({

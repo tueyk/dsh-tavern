@@ -1,6 +1,6 @@
 // Canonical DSH Tavern engine UI primitives, breakpoints & floating placement utility
 // (see docs/specs/ui-architecture.md §3.3 & §3.4).
-// All visual rules live under `@layer dsh.primitives` in tavern.css using --dsh-ui-* tokens.
+// Base rules use `@layer dsh.primitives`. Panel layout in panels.css shares --dsh-ui-* tokens.
 const DSH_VIEWPORT_PHONE_MAX = 767;
 const DSH_VIEWPORT_TABLET_MAX = 1023;
 const DSH_PHONE_MEDIA_QUERY = "(max-width: " + DSH_VIEWPORT_PHONE_MAX + "px)";
@@ -49,6 +49,111 @@ function placeFloating(anchor, size, view, options) {
     const start = opts.alignEnd ? anchor.right - rawW : anchor.left + offsetX;
     const left = Math.max(edge, Math.min(start, viewW - edge - rawW));
     return { top: Math.round(top), left: Math.round(left), maxHeight, up };
+}
+
+// The host unmounts an inactive tab. Save a number with the tab (or with the
+// open Settings dialog), never a DOM reference or a persisted game preference.
+const tavernPanelOffsets = new WeakMap();
+function useDshPanelScroll(tab, sessionId, settingsPage) {
+    const detach = React.useRef(null);
+    return React.useCallback(node => {
+        detach.current?.();
+        detach.current = null;
+        if (!node) return;
+        const owner = settingsPage ? node.closest('[role="dialog"]') : tab;
+        if (!owner) return;
+        let pane = node;
+        if (settingsPage) {
+            // The host owns this scrollport and reuses it for other sections.
+            while (pane && pane !== owner && !/^(auto|scroll)$/.test(getComputedStyle(pane).overflowY)) pane = pane.parentElement;
+            if (!pane || pane === owner) return;
+        }
+        const saved = tavernPanelOffsets.get(owner);
+        const top = saved && saved.sessionId === sessionId ? saved.top : 0;
+        let last = top, stop = null;
+        if (saved || settingsPage) pane.scrollTop = top;
+        const content = settingsPage ? node : pane.firstElementChild;
+        if (top > 0 && content && typeof ResizeObserver === "function") {
+            // Options may arrive in several batches. Do not add the browser's
+            // own anchoring delta to the requested position, or chase the user.
+            const intent = ["pointerdown", "touchstart", "wheel", "keydown", "focusin"];
+            const anchor = content.style.overflowAnchor;
+            content.style.overflowAnchor = "none";
+            const observer = new ResizeObserver(() => {
+                if (stop && Math.abs(pane.scrollTop - top) > 1) pane.scrollTop = top;
+            });
+            const timer = setTimeout(() => stop?.(), 2000);
+            stop = () => {
+                clearTimeout(timer);
+                observer.disconnect();
+                content.style.overflowAnchor = anchor;
+                for (const type of intent) pane.removeEventListener(type, stop, true);
+                stop = null;
+            };
+            for (const type of intent) pane.addEventListener(type, stop, { capture: true, passive: true });
+            observer.observe(content);
+        }
+        // During unmount the host can remove a row before detaching this ref,
+        // clamping scrollTop. Keep the last visible offset, without rerenders.
+        function record() { if (!stop) last = pane.scrollTop; }
+        pane.addEventListener("scroll", record, { passive: true });
+        detach.current = () => {
+            pane.removeEventListener("scroll", record);
+            tavernPanelOffsets.set(owner, { sessionId, top: last });
+            stop?.();
+        };
+    }, [tab, sessionId, settingsPage]);
+}
+
+// A library swaps its scrollport for the detail page. Keep the return point
+// with this tab only. Match by resource identity, even if a refresh reorders it.
+function useDshListReturn(measure, columns) {
+    const desktop = useTavernDesktopUi();
+    const list = React.useRef(null), saved = React.useRef(null);
+    function revealFocus() {
+        const node = list.current, action = node?.ownerDocument.activeElement;
+        if (!action?.hasAttribute("data-dsh-list-key") || !node.contains(action)) return;
+        const bounds = node.getBoundingClientRect(), item = action.getBoundingClientRect();
+        if (item.bottom > bounds.bottom) node.scrollTop += item.bottom - bounds.bottom;
+        else if (item.top < bounds.top) node.scrollTop += item.top - bounds.top;
+    }
+    const ref = React.useCallback(node => {
+        measure?.(node);
+        list.current = node;
+        if (!node || !saved.current) return;
+        const { key, top } = saved.current;
+        saved.current = null;
+        node.scrollTop = top;
+        if (!node.closest("[data-dsh-desktop-ui]")) return;
+        const action = node.querySelector('[data-dsh-list-key="' + CSS.escape(key) + '"]');
+        if (!action || node.ownerDocument.activeElement !== node.ownerDocument.body) return;
+        action.focus({ preventScroll: true });
+        revealFocus();
+    }, [measure]);
+    // A resize while the detail was open can reflow the grid after its first
+    // measurement. Reveal the still-focused card in the resulting column count.
+    React.useLayoutEffect(revealFocus, [columns]);
+    function remember(key) {
+        if (list.current) saved.current = { key, top: list.current.scrollTop };
+    }
+    return { ref, remember, keyFor: key => desktop ? key : undefined };
+}
+
+// Keep file inputs and action buttons mounted across viewport changes. The
+// same title, disclosure and back affordance fit both sidebar and touch sizes.
+function DshPanelHeader({ title, subtitle, help, back, children, inset }) {
+    const h = React.createElement;
+    const heading = h("h2", { className: "dsh-ui-panel-title" }, title, help);
+    const label = back && back.label.replace(/^←\s*/, "");
+    return h(inset ? "header" : "div", { className: "dsh-ui-panel-head" + (inset ? " is-inset" : "") },
+        back ? h("button", {
+            // Release focus when the destination changes, before list restoration.
+            key: label, type: "button", className: "dsh-ui-panel-back", title: label, "aria-label": label,
+            disabled: back.disabled, onClick: back.onClick
+        }, dshCardIcon("chevLeft", 16)) : null,
+        subtitle ? h("div", { className: "dsh-ui-panel-heading" }, heading,
+            h("div", { className: "dsh-ui-panel-subtitle" }, subtitle)) : heading,
+        children);
 }
 
 function DshButton(props) {

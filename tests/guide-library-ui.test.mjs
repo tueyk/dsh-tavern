@@ -54,7 +54,9 @@ async function mountComponent(t, componentName, props, rpc) {
     tavernDataChangeAffects: () => true,
     notifyTavernDataChanged: (...args) => events.push(args),
     PanelLoading: () => React.createElement('div', null, 'loading'),
-    EmptyState: () => React.createElement('div', null, 'empty')
+    EmptyState: () => React.createElement('div', null, 'empty'),
+    DshPanelHeader: ({ title, children }) => React.createElement('div', { className: 'dsh-ui-panel-head' },
+      React.createElement('h2', { className: 'dsh-ui-panel-title' }, title), children)
   })
   vm.runInContext(source, context)
   const root = createRoot(container)

@@ -1388,6 +1388,7 @@ window.__ModuleLoader__.load({
 
 // @include features/reasoning-stream.js
 
+// @include host/composer-controls.js
 // @include features/disable-enter-send.js
 
 // @include features/composer-selection-guard.js
@@ -1491,6 +1492,12 @@ function formatTavernReasoningText(text, options = {}) {
 // @include host/chat-flow.js
 // @include modules/turn-rail.js
 // @include modules/story-transition-cover.js
+// @include-esm paper/client.js as paperWebModule
+const paperWeb = paperWebModule.createPaperWeb({
+    React, rpc, LargeModal, Switch, useSessionCardField, subscribePackChanges,
+    loadScript: forkLoadScript, loadPixi: loadPixiRuntime,
+    createRoot: element => require('react-dom/client').createRoot(element)
+});
 // @include features/story-transcript-list.js
 // @include features/story-reader.js
 
@@ -1582,7 +1589,6 @@ function clipReplayCore() {
 			replyActions: {
 				Receipt: playControlsFeature.TurnReceiptButton,
 				Latest: playControlsFeature.LatestReplyActions,
-				Menu: playControlsFeature.TurnMenu,
 				RollbackTo: playControlsFeature.RollbackToTurnButton,
 				Illustrate: assistantRendererFeature.IllustrateTurnAction,
 				IllustrationDraft: TavernIllustrationDraft,
@@ -1618,9 +1624,13 @@ function clipReplayCore() {
 			});
             installTavernPresentation(ctx);
             ctx.effect(() => installTavernUiControllers(window), "dsh-tavern: ui controllers");
+            ctx.effect(() => tavernNativeReader.install(window), "dsh-tavern: native reader");
             ctx.effect(() => tavernNativeComposer.install(window), "dsh-tavern: native composer");
             ctx.effect(() => tavernSendMotion.install(), "dsh-tavern: send motion");
-            followTavernPagePlugins(ctx);
+            followTavernPagePlugins(ctx, diagnostic => {
+                // Keep the failure in the host log even if the player immediately reloads.
+                void rpc("recordPagePluginFailure", diagnostic, "", { keepalive: true }).catch(() => {});
+            });
             // Stage registration is deferred until its optional client plugin mounts.
             const stageRegistrations = [];
             const stageEffect = run => stageRegistrations.push(run);
@@ -1680,31 +1690,22 @@ function clipReplayCore() {
 			// 服务端 provider-concurrency.js 对发往该服务的所有请求生效。宿主只给每行一个行内位置（按设置命名空间分发，
 			// 所以按服务目录里的命名空间各登记一次），这里只放一个不占位的锚点，编辑器出现时把字段放进编辑器，样式沿用它自己的字段。
 			ctx.inject(["remote.llm"], scope => {
-				const { ProviderRouting, mountProviderEditorExtension } = createProviderRoutingFeature({ React, ReactDOM, rpc, HelpTip });
-				// The editor is a direct child of the row; its 「自定义设置」 section is a direct <details> (0.2.2) or last FoldSection (0.3.0+).
-				function parallelismMount(row) {
-					return mountProviderEditorExtension(row, "dsh-tavern-provider-parallelism");
-				}
+				const { ProviderRouting, watchProviderEditor } = createProviderRoutingFeature({ React, ReactDOM, rpc, HelpTip });
 				function ProviderParallelism(props) {
-					const h = React.createElement, provider = props.provider.provider, anchor = React.useRef(null);
-					const [mount, setMount] = React.useState(null), [value, setValue] = React.useState(null);
+					const h = React.createElement, provider = props.provider.provider;
+					const mount = props.editor?.parallelism;
+					const [value, setValue] = React.useState(null);
 					const [error, setError] = React.useState(""), [busy, setBusy] = React.useState(false);
-					const read = settings => setValue(settings.providerParallelism[provider] ?? 4);
-					React.useEffect(() => {
-						const row = anchor.current?.closest("li");
-						if (!row) return;
-						// Only the row's own children: opening or closing the editor. Our field lives deeper and never retriggers this.
-						const update = () => { const next = parallelismMount(row); setMount(current => current?.node === next?.node ? current : next); };
-						update();
-						const observer = new MutationObserver(update);
-						observer.observe(row, { childList: true });
-						return () => observer.disconnect();
-					}, []);
+					const read = settings => setValue(settings.providerParallelism?.[provider] ?? 4);
 					React.useEffect(() => {
 						if (!mount) return;
+						let active = true;
+						setValue(null);
 						setError("");
-						rpc("getTavernSettings").then(({settings}) => read(settings), error => setError("读取失败：" + error.message));
-						return () => mount.node.remove();
+						props.editor.readSettings().then(({settings}) => {
+							if (active) read(settings);
+						}, error => { if (active) setError("读取失败：" + error.message); });
+						return () => { active = false; };
 					}, [mount, provider]);
 					const field = mount && value !== null ? ReactDOM.createPortal(h(InlineField, { kind: "number", label: "最大并行数", integer: true, min: 1, max: 16, value, disabled: busy, error,
 						help: h(HelpTip, { label: "最大并行数说明" }, "同时发给这个服务的请求最多这么多：正文、导演、后台任务和玩法卡都算在内，超出的排队。服务返回请求太多时会自动暂停一会并少发一些。改完立即生效，不用点应用。"),
@@ -1715,14 +1716,22 @@ function clipReplayCore() {
 							finally { setBusy(false); }
 						}
 					}), mount.node) : null;
-					return h(React.Fragment, null, h("span", { ref: anchor, hidden: true }), field);
+					return field;
 				}
 				// settings.models.provider-card 是 keyed 槽位：同一个 settingsNs 只能登记一个同优先级条目
 				// （不同优先级会互相遮蔽，只渲染优先级最低者），因此所有渠道卡片扩展必须在同一组件内组合渲染。
-				function ProviderCardExtras(props) {
+				function ProviderCardExtras(input) {
+					const anchor = React.useRef(null);
+					const [editor, setEditor] = React.useState(null);
+					React.useEffect(() => {
+						const row = anchor.current?.closest("li");
+						if (row) return watchProviderEditor(row, setEditor);
+					}, [input.provider.provider]);
+					const props = { ...input, editor };
 					return React.createElement(
 						React.Fragment,
 						null,
+						React.createElement("span", { ref: anchor, hidden: true }),
 						React.createElement(ProviderParallelism, props),
 						React.createElement(ProviderRouting, props)
 					);
@@ -1754,7 +1763,9 @@ function clipReplayCore() {
 				}
 				ctx.effect(() => {
 					const client = createTavernWsRpcClient({
-						openSocket: () => openTavernWsSocket(ctx.connection)
+						openSocket: () => openTavernWsSocket(ctx.connection),
+						// Android can reconnect the socket without a browser "online" event.
+						onOpen: () => syncTavernPagePlugins?.({ keep: true, reconnect: true })
 					});
 					if (typeof document === "undefined" || document.visibilityState !== "hidden") client.start();
 					tavernWsRpc = client;
@@ -1822,7 +1833,7 @@ function clipReplayCore() {
 					id: "dsh-tavern:stage-config", title: (globalThis.__dshTavernT?.("common.62fff889") ?? "舞台引擎"), order: 9.75, single: true,
 					component: TavernStageConfigTab
 				}), "dsh-tavern: stage config tab");
-				tavernUiExtensions.service.registerStartGroup({ title: (globalThis.__dshTavernT?.("main.c488f281") ?? "舞台装置"), tabs: ["dsh-tavern:bubbles", "dsh-tavern:stage-config"] });
+				tavernUiExtensions.service.registerStartGroup({ title: (globalThis.__dshTavernT?.("main.c488f281") ?? "舞台装置"), tabs: ["dsh-tavern:bubbles", "dsh-tavern:stage-config", "dsh-tavern:paper-theater"] });
 			}
 			// Registered with the core, not with the optional stage client: its page holds and waits for the client itself
 			// (StageClientWait), so a tab left open while the client is unloaded keeps its view.
@@ -2022,6 +2033,12 @@ function clipReplayCore() {
 				if (task === "create") {
 					input.setDraft("/create-card\n\n" + (globalThis.__dshTavernT?.("main.afb9fe7a") ?? "我想新建一张人物卡。\n\n我的初步想法："));
 					appendMentions();
+					return;
+				}
+				if (task === "paper-widget") {
+					const extra = String(taskSupplement || "").trim();
+					input.setDraft(extra ? "/paper-widget\n\n" + extra : "/paper-widget\n\n我想设计一款纸上剧场物理互动小组件。");
+					if (typeof input.focus === "function") input.focus();
 					return;
 				}
 				if (task === "edit") {
