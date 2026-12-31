@@ -1,15 +1,19 @@
 function installTavernHostChatFlow(slots, renderFlow) {
 	const key = 'conversation.chat.flow'
 	return slots.inject(key, function () {
-		let activeEntry = null, dispose = null, installing = false, stopped = false
+		let activeEntry = null, activeNative = null, dispose = null, installing = false, stopped = false
 		function detach() {
 			const current = dispose
 			dispose = null
 			activeEntry = null
+			activeNative = null
 			if (current) current()
 		}
 		function install() {
-			if (stopped || installing || (activeEntry && slots.entries(key).includes(activeEntry))) return
+			if (stopped || installing) return
+			const currentEntries = slots.entries(key)
+			if (activeEntry && currentEntries.includes(activeEntry)
+				&& (!activeNative || currentEntries.includes(activeNative))) return
 			installing = true
 			try {
 				detach()
@@ -34,22 +38,29 @@ function installTavernHostChatFlow(slots, renderFlow) {
 				}
 				const registeredDispose = slots.register(registration, TavernHostChatFlow)
 				const wrapper = slots.entries(key).find(entry => entry !== native && entry.component === TavernHostChatFlow)
-				let sharedChildren = false
+				let released = false
 				if (wrapper && nativeChildren !== undefined) {
 					try {
-						wrapper.children = nativeChildren
-						sharedChildren = wrapper.children === nativeChildren
+						Object.defineProperty(wrapper, 'children', {
+							configurable: true,
+							enumerable: true,
+							get() {
+								if (released) return undefined
+								const entries = slots.entries(key)
+								return entries.includes(wrapper) && entries.includes(native) ? nativeChildren : undefined
+							}
+						})
 					} catch {}
 				}
 				dispose = () => {
-					// Do not let disposing the wrapper release the native entry's
-					// child declarations.
-					if (sharedChildren && wrapper && wrapper.children === nativeChildren) {
-						try { delete wrapper.children } catch {}
-					}
+					// The getter stops returning children as soon as the wrapper
+					// leaves the slot, so host disposal cannot release the native
+					// child declarations even when registration effects run first.
+					released = true
 					registeredDispose()
 				}
 				activeEntry = wrapper || native
+				activeNative = native
 			} finally { installing = false }
 		}
 		const unsubscribe = typeof slots.subscribe === 'function' ? slots.subscribe(key, install) : () => {}

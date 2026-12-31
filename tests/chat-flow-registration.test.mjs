@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 
-const context = vm.createContext({})
+const context = vm.createContext({ React: { createElement: component => component } })
 vm.runInContext(readFileSync(new URL('../tavern-plugin/src/client/host/chat-flow.js', import.meta.url), 'utf8'), context)
 const install = context.installTavernHostChatFlow
 const key = 'conversation.chat.flow'
@@ -27,9 +27,11 @@ function slotsWith(entries) {
 
 function liveSlotsWith(entries) {
   const registered = []
+  const releasedChildren = []
   let listener = null
   return {
     registered,
+    releasedChildren,
     entries(name) { assert.equal(name, key); return entries },
     subscribe(name, fn) { assert.equal(name, key); listener = fn; return () => { listener = null } },
     register(options, component) {
@@ -40,18 +42,22 @@ function liveSlotsWith(entries) {
       entries.push(entry)
       const record = { options, component, entry, disposed: false }
       registered.push(record)
-      return () => {
+      const rawDispose = () => {
         record.disposed = true
         const index = entries.indexOf(entry)
-        if (index >= 0) entries.splice(index, 1)
+        if (index < 0) return
+        entries.splice(index, 1)
+        if (entry.children) releasedChildren.push(entry.children)
       }
+      record.rawDispose = rawDispose
+      return rawDispose
     },
     inject(name, fn) { assert.equal(name, key); return fn() },
     notify() { listener?.() },
   }
 }
 
-test('当前 DSH 把 inject 等声明放在 entry.options 时，用优先注册覆盖原生会话流', () => {
+test('声明在 entry.options 的兼容形状下复制 inject，且不改写宿主条目', () => {
   const Native = function Native() {}
   const inject = function inject() { return {} }
   const slots = slotsWith([{ component: Native, options: { children: { 'conversation.chat.node': {} }, inject } }])
@@ -67,7 +73,7 @@ test('当前 DSH 把 inject 等声明放在 entry.options 时，用优先注册�
   assert.equal(entry.disposed, true)
 })
 
-test('旧版顶层声明形状也从宿主条目复制 inject，且不改写条目快照', () => {
+test('顶层声明形状也复制 inject，且不改写宿主条目', () => {
   const Native = function Native() {}
   const inject = function inject() { return {} }
   const native = { component: Native, children: { 'conversation.chat.node': {} }, inject }
@@ -98,7 +104,7 @@ test('活条目宿主下把原生 children 共享给覆盖注册，确保 render
   assert.equal(slots.registered[0].disposed, true)
 })
 
-test('活条目宿主且声明在 options 下时也共享 children', () => {
+test('原生声明在 options 下时也共享 children', () => {
   const Native = function Native() {}
   const inject = function inject() { return {} }
   const children = { 'conversation.chat.node': { kind: 'keyed', scope: 'session' } }
@@ -111,4 +117,48 @@ test('活条目宿主且声明在 options 下时也共享 children', () => {
   stop()
   assert.equal(wrapper.children, undefined)
   assert.equal(native.options.children, children)
+})
+
+test('真实卸载顺序下覆盖条目先释放时不会释放原生子插槽', () => {
+  const Native = function Native() {}
+  const inject = function inject() { return {} }
+  const children = { 'conversation.chat.node': { kind: 'keyed', scope: 'session' } }
+  const native = { component: Native, children, inject, registrant: 'host' }
+  const slots = liveSlotsWith([native])
+  const stop = install(slots, () => null)
+  const wrapper = slots.registered[0].entry
+  assert.equal(wrapper.children, children)
+  // Cordis 释放 effect 时，slots.register 的清理可能先于插件自己的 stop()
+  // 执行；此时宿主已把 wrapper 从 entries 移除，getter 必须停止共享 children。
+  slots.registered[0].rawDispose()
+  assert.deepEqual(slots.releasedChildren, [])
+  assert.equal(native.children, children)
+  stop()
+  assert.deepEqual(slots.releasedChildren, [])
+})
+
+test('原生 flow 条目被替换后重新绑定新条目', () => {
+  const NativeOne = function NativeOne() {}
+  const NativeTwo = function NativeTwo() {}
+  const inject = function inject() { return {} }
+  const childrenOne = { 'conversation.chat.node': { kind: 'keyed', scope: 'session' } }
+  const childrenTwo = { 'conversation.chat.node': { kind: 'keyed', scope: 'session' } }
+  const nativeOne = { component: NativeOne, children: childrenOne, inject, registrant: 'host' }
+  const nativeTwo = { component: NativeTwo, children: childrenTwo, inject, registrant: 'host' }
+  const entries = [nativeOne]
+  const slots = liveSlotsWith(entries)
+  const stop = install(slots, (props, renderNative) => renderNative())
+  const wrapperOne = slots.registered[0].entry
+  entries.splice(entries.indexOf(nativeOne), 1)
+  entries.push(nativeTwo)
+  slots.notify()
+  assert.equal(slots.registered.length, 2)
+  const wrapperTwo = slots.registered[1].entry
+  assert.notEqual(wrapperTwo, wrapperOne)
+  assert.equal(wrapperTwo.children, childrenTwo)
+  assert.equal(wrapperTwo.component({}), NativeTwo)
+  assert.equal(nativeTwo.children, childrenTwo)
+  stop()
+  assert.equal(slots.registered[1].disposed, true)
+  assert.deepEqual(slots.releasedChildren, [])
 })
