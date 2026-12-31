@@ -311,7 +311,6 @@ import {
 } from './domain/antigravity-request-adapter.js'
 import { registerModelSamplingHook } from './hooks/model-sampling.js'
 import { registerProviderRoutingHooks } from './hooks/provider-routing.js'
-import { registerOpencodeSessionHook } from './hooks/opencode-session.js'
 import { createSystemPromptDocuments } from './domain/system-prompt-documents.js'
 // Runtime reads go through runtimePrompt() so panel overrides apply; the raw
 // file catalog only supplies built-in defaults.
@@ -3800,7 +3799,6 @@ export async function apply(ctx, config) {
   registerProviderRoutingHooks(ctx, {
     getRouting: (provider, model) => resolveModelProviderRouting(tavernSettings.snapshot(), provider, model),
   })
-  registerOpencodeSessionHook(ctx)
   registerTurnLifecycleHooks({
     appendReading: paperTheater.append,
     foregroundWorldbookLimit,
