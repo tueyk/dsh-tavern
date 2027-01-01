@@ -88,7 +88,11 @@
                 if (seat) slideContents(seat, 40);
             }
             const CLICK_IGNORE = 'button, a, input, textarea, select, label, summary, [contenteditable], [role="button"], [role="link"], [role="menu"], [role="dialog"], [data-composer-seat], img, video, audio, iframe';
-            const SWIPE_IGNORE = 'input, textarea, select, [contenteditable], [role="menu"], [role="dialog"], [data-composer-seat], [data-mobile-nav], iframe';
+            const SWIPE_IGNORE = 'input, textarea, select, [contenteditable], [role="menu"], [role="dialog"], [data-composer-seat], [data-mobile-nav]:not([data-mobile-nav="frame"]), iframe';
+            const isIgnoredSwipeTarget = (target, scroll) => {
+                const ignored = target?.closest?.(SWIPE_IGNORE);
+                return !!(ignored && scroll.contains(ignored));
+            };
             const isEditing = () => !!doc.activeElement?.matches("[data-composer-seat] :is([contenteditable], textarea, input)");
             // 滑动收起工具栏，轻点正文任意非交互位置唤回；编辑输入时忽略正文手势以免误收输入栏。
             let editing = false;
@@ -113,7 +117,7 @@
                 if (!wake.hidden || editing || isEditing() || event.touches.length !== 1 || doc.getSelection()?.isCollapsed === false) return;
                 const target = event.target;
                 const scroll = target?.closest?.("[data-conversation-scroll]");
-                if (!scroll || target.closest(SWIPE_IGNORE)) return;
+                if (!scroll || isIgnoredSwipeTarget(target, scroll)) return;
                 const t = event.touches[0];
                 gesture = { x: t.clientX, y: t.clientY, scroll, scrollTop: scroll.scrollTop };
             }
@@ -157,7 +161,8 @@
             function onWheel(event) {
                 if (!wake.hidden || isEditing() || doc.getSelection()?.isCollapsed === false) return;
                 const target = event.target;
-                if (!target?.closest?.("[data-conversation-scroll]") || target.closest(SWIPE_IGNORE)) return;
+                const scroll = target?.closest?.("[data-conversation-scroll]");
+                if (!scroll || isIgnoredSwipeTarget(target, scroll)) return;
                 if (Math.abs(event.deltaY) >= 8 && Math.abs(event.deltaY) > Math.abs(event.deltaX)) hideFromScroll(false);
             }
             function onClick(event) {
@@ -709,15 +714,10 @@
 					const partKey = "markdown:" + String(markdownOrdinal++);
 					const baseMarkdown = options.renderMarkdown || function (text, key, offset = 0) { return h(bubblePublicationType(), { key: key, sessionId: options.sessionId, voiceScope: String(options.turn) + ":" + index + (offset ? ":plugin:" + key : ""), stageSource: options.forkStageSource, stageParaBase: parts.slice(0, index).reduce((n, part) => n + (part.kind === "markdown" ? galParagraphCount(part.text) : 0), 0), stageParaOffset: pluginTextPosition(part.text, offset), interrupted: options.interrupted, voiceAuto: options.voiceAuto, text: text, streaming: options.streaming, labels: tavernMarkdownLabels(options.codeLabels), codeLabels: options.codeLabels, fileMentions: options.mentions }); };
 					const scripted = Boolean(options.scriptLayer && !options.streaming);
-					const wrapCard = scripted && typeof TavernScriptLayerMedia === "function"
-						? (node, id) => h(TavernScriptLayerMedia, { key: id, id: "paper:" + id }, node)
-						: undefined;
-					const renderMarkdown = options.paper ? (text, key, offset) => paperWeb.project({
-                        text, key, offset, render: baseMarkdown, reading: options.paper, slot: options.paperSlot,
-                        streaming: options.streaming, scope: [options.sessionId, options.paper.catalog.card, ...options.paperFloor, index],
-                        wrapCard
-                    }) : baseMarkdown;
-					const markdown = options.plugin ? options.plugin.render(String(part.text || ""), index, renderMarkdown, scripted) : renderMarkdown(String(part.text || ""), options.scriptLayer ? index : partKey);
+					const rawText = String(part.text || "");
+					const markdown = options.plugin
+						? options.plugin.render(rawText, index, baseMarkdown, scripted)
+						: baseMarkdown(typeof stripPluginCardSlots === "function" ? stripPluginCardSlots(rawText) : rawText, options.scriptLayer ? index : partKey);
 					if (options.scriptLayer) {
 						// 流式期间先保留同结构外壳、不挂载脚本层，结束时就地激活，避免整棵正文树卸载重挂载闪烁。
 						return h(TavernScriptLayerPart, { key: partKey, layer: options.scriptLayer, active: scripted, partIndex: index, text: String(part.text || "") }, markdown);
@@ -769,96 +769,6 @@
 				active ? React.createElement("div", { ref: layer, className: "mes_text dsh-tavern-script-layer", "data-dsh-script-layer": "", "data-session": props.layer.sessionId, "data-mesid": String(props.layer.messageId) }) : null);
 		}
 
-		function TavernAssistantReasoningBox(props) {
-			const h = React.createElement;
-			const live = Boolean(props && props.live);
-			const rawText = String(props && props.text || "");
-			const text = typeof formatTavernReasoningText === "function"
-				? formatTavernReasoningText(rawText, { view: props && props.reasoningView, depth: props && props.depth })
-				: rawText;
-			const canHook = typeof React.useRef === "function";
-			const detailsRef = canHook ? React.useRef(null) : null;
-			const preRef = canHook ? React.useRef(null) : null;
-			const scrollStateRef = canHook ? React.useRef({
-				pinned: true,
-				prevActive: live,
-				lastTop: 0,
-				programmaticTop: null,
-				rafId: 0
-			}) : null;
-			const useEffectHook = canHook ? (typeof React.useLayoutEffect === "function" ? React.useLayoutEffect : React.useEffect) : null;
-			const syncToBottom = canHook ? React.useCallback(function () {
-				const pre = preRef.current;
-				const details = detailsRef.current;
-				if (!pre || !live || !scrollStateRef.current.pinned) return;
-				if (details && details.open === false) return;
-				const floor = Math.max(0, pre.scrollHeight - pre.clientHeight);
-				if (floor <= 0) {
-					scrollStateRef.current.lastTop = pre.scrollTop;
-					return;
-				}
-				if (floor - pre.scrollTop > 1) {
-					pre.scrollTop = pre.scrollHeight;
-					scrollStateRef.current.programmaticTop = pre.scrollTop;
-					scrollStateRef.current.lastTop = pre.scrollTop;
-				}
-			}, [live]) : null;
-			if (canHook) {
-				useEffectHook(function () {
-					const state = scrollStateRef.current;
-					if (live && !state.prevActive) state.pinned = true;
-					state.prevActive = live;
-					if (!text) return;
-					if (typeof requestAnimationFrame !== "function") {
-						syncToBottom();
-						return;
-					}
-					if (state.rafId) return;
-					state.rafId = requestAnimationFrame(function () {
-						state.rafId = 0;
-						syncToBottom();
-					});
-				}, [live, text, syncToBottom]);
-				React.useEffect(function () {
-					return function () {
-						const state = scrollStateRef.current;
-						if (state && state.rafId && typeof cancelAnimationFrame === "function") {
-							cancelAnimationFrame(state.rafId);
-							state.rafId = 0;
-						}
-					};
-				}, []);
-			}
-			const onScroll = canHook ? React.useCallback(function (event) {
-				const el = event && event.currentTarget;
-				if (!el) return;
-				const state = scrollStateRef.current;
-				const top = el.scrollTop;
-				const floor = Math.max(0, el.scrollHeight - el.clientHeight);
-				if (floor - top <= 16) {
-					state.pinned = true;
-				} else if (state.programmaticTop !== null && Math.abs(top - state.programmaticTop) <= 1) {
-					// Ignore async scroll event emitted by syncToBottom when newer chunks grew scrollHeight.
-				} else if (top < state.lastTop - 1 || state.programmaticTop === null) {
-					state.pinned = false;
-				}
-				state.programmaticTop = null;
-				state.lastTop = top;
-			}, []) : undefined;
-			const onToggle = canHook ? React.useCallback(function (event) {
-				if (event && event.currentTarget && event.currentTarget.open && live && scrollStateRef.current.pinned) {
-					syncToBottom();
-				}
-			}, [live, syncToBottom]) : undefined;
-			if (!text) return null;
-			return h("details", {
-				ref: detailsRef || undefined,
-				className: "dsh-tavern-assistant-reasoning",
-				open: live,
-				onToggle: onToggle
-			}, h("summary", null, live ? (globalThis.__dshTavernT?.("common.29653ff3") ?? "思考中…") : (globalThis.__dshTavernT?.("common.bcc347f5") ?? "思考过程")), h("pre", { ref: preRef || undefined, onScroll: onScroll }, text));
-		}
-
 		// Third-party plugins: use the public tavernUi API (docs/plugin-api.md), never patch this file; its structure changes freely.
 		function renderTavernAssistantBlocks(input) {
 			const h = React.createElement;
@@ -894,7 +804,10 @@
 					else {
 						const partKey = "markdown:" + String(index);
 						const renderMarkdown = function (text, key, offset = 0) { return h(bubblePublicationType(), { key: key, sessionId: input.sessionId, voiceScope: String(input.turn) + ":" + index + (offset ? ":plugin:" + key : ""), stageSource: input.forkStageSource, stageParaBase: (input.blocks || []).slice(0, index).reduce((n, block) => n + (block.kind === "text" ? galParagraphCount(block.text) : 0), 0), stageParaOffset: pluginTextPosition(block.text, offset), interrupted: input.interrupted, voiceAuto: input.voiceAuto, text: text, streaming: input.streaming, labels: tavernMarkdownLabels(codeLabels), codeLabels: codeLabels, fileMentions: input.mentions }); };
-						const markdown = input.plugin ? input.plugin.render(String(block.text || ""), index, renderMarkdown) : renderMarkdown(String(block.text || ""), input.scriptLayer ? index : partKey);
+						const rawText = String(block.text || "");
+						const markdown = input.plugin
+							? input.plugin.render(rawText, index, renderMarkdown)
+							: renderMarkdown(typeof stripPluginCardSlots === "function" ? stripPluginCardSlots(rawText) : rawText, input.scriptLayer ? index : partKey);
 						const wrapped = input.scriptLayer
 							? h(TavernScriptLayerPart, { key: partKey, layer: input.scriptLayer, active: false, partIndex: index, text: String(block.text || "") }, markdown)
 							: (input.plugin ? h(React.Fragment, { key: partKey }, markdown) : markdown);
@@ -904,7 +817,7 @@
 					continue;
 				}
 				if (block.kind === "reasoning") {
-					rendered.push(h(TavernAssistantReasoningBox, { key: index, live: Boolean(input.streaming && index === blocks.length - 1), text: String(block.text || ""), reasoningView: input.reasoningView, depth: input.depth }));
+					rendered.push(h(TavernReasoningBox, { key: index, live: Boolean(input.streaming && index === blocks.length - 1), text: String(block.text || ""), reasoningView: input.reasoningView, depth: input.depth }));
 					continue;
 				}
 				if (block.kind === "image") {

@@ -184,6 +184,63 @@ function TavernStoryMarkdown(props) {
 
 const TAVERN_STORY_ROW_MARGIN = '150% 0px'
 
+// Share one document-class observer per document; only watch bubble text edits in phone mode.
+const storyPhoneWatches = new WeakMap()
+function watchStoryPhoneLayout(node, sync, edit) {
+	const doc = node.ownerDocument
+	const Observer = doc.defaultView?.MutationObserver
+	const isPhone = () => doc.documentElement.classList.contains('dsh-fork-phone-play')
+	if (typeof Observer !== 'function') {
+		sync(isPhone())
+		return () => {}
+	}
+	let watch = storyPhoneWatches.get(doc)
+	if (!watch) {
+		watch = { phone: isPhone(), clients: new Set(), observer: null }
+		watch.observer = new Observer(() => {
+			const active = isPhone()
+			if (watch.phone === active) return
+			watch.phone = active
+			for (const client of Array.from(watch.clients)) {
+				if (watch.clients.has(client)) client.update(active)
+			}
+		})
+		watch.observer.observe(doc.documentElement, { attributes: true, attributeFilter: ['class'] })
+		storyPhoneWatches.set(doc, watch)
+	}
+	const client = {
+		edits: null,
+		update(phone) {
+			client.edits?.disconnect()
+			client.edits = null
+			sync(phone)
+			if (!phone || typeof edit !== 'function' || !watch.clients.has(client)) return
+			client.edits = new Observer(records => {
+				if (watch.phone && watch.clients.has(client)) edit(records)
+			})
+			client.edits.observe(node, { childList: true, characterData: true, subtree: true })
+		}
+	}
+	watch.clients.add(client)
+	const active = isPhone()
+	if (watch.phone !== active) {
+		watch.phone = active
+		for (const item of Array.from(watch.clients)) {
+			if (watch.clients.has(item)) item.update(active)
+		}
+	} else {
+		client.update(watch.phone)
+	}
+	return () => {
+		if (!watch.clients.delete(client)) return
+		client.edits?.disconnect()
+		client.edits = null
+		if (watch.clients.size) return
+		watch.observer.disconnect()
+		storyPhoneWatches.delete(doc)
+	}
+}
+
 function storyRowScrollerFollowingTail(scroller) {
 	if (!scroller) return false
 	if (typeof scroller.hasAttribute === 'function' && scroller.hasAttribute('data-chat-following-tail')) return true
@@ -275,28 +332,118 @@ function createTavernStoryRowWindow(notify) {
 		}, { root: root, rootMargin: TAVERN_STORY_ROW_MARGIN })
 		for (const element of elements.values()) observer.observe(element)
 	}
+	// For mobile browsers without native overflow-anchor: offset height changes on mounted rows
+	// that were completely above the reading viewport, adding only the delta to current scrollTop
+	// so gesture displacement between layout passes is preserved.
+	const liveSizes = new Map()
+	let lastTop = 0
+	function rememberTop(force) {
+		if (!root) return
+		const top = root.scrollTop
+		const maxTop = Math.max(0, root.scrollHeight - root.clientHeight)
+		if (force !== true && top < lastTop && top >= maxTop - 1) return
+		lastTop = top
+	}
+	function compensateChanges(changes) {
+		if (!changes.length || !root?.isConnected || 'overflowAnchor' in root.style) return
+		if (!root.ownerDocument.documentElement.classList.contains('dsh-fork-phone-play')) return
+		if (storyRowScrollerFollowingTail(root)) return
+		const top = root.scrollTop
+		if (top <= 0) return
+		const viewportTop = root.getBoundingClientRect().top + root.clientTop
+		const maxTop = Math.max(0, root.scrollHeight - root.clientHeight)
+		const clamped = lastTop > maxTop ? lastTop - top : 0
+		if (changes.length > 1) {
+			changes.sort((a, b) => a.row === b.row ? 0 : (a.row.compareDocumentPosition(b.row) & 4 ? -1 : 1))
+		}
+		let cumulative = 0, adjustment = 0
+		for (const change of changes) {
+			cumulative += change.delta
+			const previousBottom = change.row.getBoundingClientRect().bottom - cumulative - (change.delta < 0 ? clamped : 0)
+			if (previousBottom <= viewportTop) adjustment += change.delta
+		}
+		if (!adjustment) return
+		const shift = adjustment + (adjustment < 0 ? clamped : 0)
+		if (shift) {
+			root.scrollTop = top + shift
+			rememberTop(true)
+		}
+	}
+	function recordLiveSize(row, height, width) {
+		if (!height || !width) return null
+		const previous = liveSizes.get(row)
+		liveSizes.set(row, { height, width })
+		if (!previous || previous.width !== width || previous.height === height) return null
+		return { row, delta: height - previous.height }
+	}
+	// Rebase live measurements after jumps or explicit restore() so late ResizeObserver notifications
+	// do not apply the same height change a second time.
+	function rebase() {
+		rememberTop()
+		for (const row of liveSizes.keys()) {
+			const { height, width } = row.getBoundingClientRect()
+			if (height && width) liveSizes.set(row, { height, width })
+		}
+	}
+	// Handle image load or pending-placeholder updates synchronously by collecting all outstanding
+	// row-height changes in the current layout pass so simultaneous resizes never misclassify a row.
+	function onMediaSize(event) {
+		if (!liveSizes.size || (event.type === 'load' && event.target.tagName !== 'IMG')) return
+		const row = event.target.closest('[data-story-row]')
+		if (!liveSizes.has(row)) return
+		const changes = []
+		for (const candidate of liveSizes.keys()) {
+			const rect = candidate.getBoundingClientRect()
+			const change = recordLiveSize(candidate, rect.height, rect.width)
+			if (change) changes.push(change)
+		}
+		if (changes.length) compensateChanges(changes)
+	}
 	function onResize(entries) {
 		const first = measured.size === 0
+		const changes = []
 		for (const entry of entries) {
-			const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
-			const key = entry.target.getAttribute('data-row-key')
+			const row = entry.target
+			const key = row.getAttribute('data-row-key')
+			if (!key || elements.get(key) !== row) continue
+			const size = entry.borderBoxSize?.[0]
+			const height = size?.blockSize ?? entry.contentRect.height
 			// 被舞台盖住、或所在面板收起时量到 0，不当真。
-			if (key && height > 0 && elements.get(key) === entry.target) setMeasuredHeight(key, Math.round(height))
+			if (height > 0) setMeasuredHeight(key, Math.round(height))
+			const change = recordLiveSize(row, height, size?.inlineSize ?? entry.contentRect.width)
+			if (change) changes.push(change)
 		}
+		if (changes.length) compensateChanges(changes)
 		// 第一次量到真实楼层后，没挂过的楼层按量到的每字高度重估一次（之前是按默认值估的）。
 		if (first && measured.size) { estimated.clear(); changed() }
+	}
+	function disconnectRoot() {
+		observer?.disconnect()
+		root?.removeEventListener('load', onMediaSize, true)
+		root?.removeEventListener('dsh-tavern-media-pending', onMediaSize)
+		root?.removeEventListener('scroll', rememberTop)
+		root?.removeEventListener('beforematch', rebase)
+		liveSizes.clear()
+		lastTop = 0
 	}
 	function watch(key, element) {
 		const previous = elements.get(key)
 		if (previous === element) return
-		if (previous) { observer?.unobserve(previous); resizer?.unobserve(previous) }
+		if (previous) { observer?.unobserve(previous); resizer?.unobserve(previous); liveSizes.delete(previous) }
 		if (!element) { elements.delete(key); return }
 		elements.set(key, element)
 		// 宿主的滚动区：隐式视口根会被滚动区的裁剪抵消掉 rootMargin（bubbles.js 同理）。
 		const scroller = element.closest('[data-conversation-scroll]')
 		if (!observer || scroller !== root) {
-			observer?.disconnect()
+			disconnectRoot()
 			root = scroller
+			if (root && !('overflowAnchor' in root.style)) {
+				root.addEventListener('load', onMediaSize, true)
+				root.addEventListener('dsh-tavern-media-pending', onMediaSize)
+				rememberTop()
+				root.addEventListener('scroll', rememberTop, { passive: true })
+				root.addEventListener('beforematch', rebase)
+			}
 			observeAll()
 		} else observer.observe(element)
 		if (!element.hasAttribute('data-story-held')) {
@@ -339,11 +486,14 @@ function createTavernStoryRowWindow(notify) {
 			const row = root.querySelector('[data-row-key="' + CSS.escape(held.key) + '"]')
 			if (!row) return
 			const delta = row.getBoundingClientRect().top - root.getBoundingClientRect().top - held.offset
-			if (Math.abs(delta) >= 1) root.scrollTop += delta
+			if (Math.abs(delta) >= 1) {
+				root.scrollTop += delta
+				rebase()
+			}
 		},
 		dispose() {
 			disposed = true
-			observer?.disconnect()
+			disconnectRoot()
 			resizer?.disconnect()
 			elements.clear(); near.clear()
 		}
@@ -922,8 +1072,6 @@ function createTavernStoryTranscriptFeature(deps) {
 		const scriptLayer = trustedCardMode && Number.isSafeInteger(helperMessageId)
 			? { sessionId: String(props.sessionId || ''), messageId: helperMessageId } : null
 		const renderOptions = {
-			paper: props.paper,
-			paperFloor: [row.key, row.uid || row.message?.uid],
 			sessionId: String(props.sessionId || ''),
 			turn: projectionTurn,
 			streaming: row.streaming === true,
@@ -935,7 +1083,7 @@ function createTavernStoryTranscriptFeature(deps) {
 			deferHtml: deferHtml,
 			onFrameReady: handoffActive ? onHandoffFrameReady : undefined
 		}
-		const renderable = projection || (props.paper && row.text?.includes('【') ? { text: row.text } : null)
+		const renderable = projection || (pluginText && row.text ? { text: row.text } : null)
 		const rendered = renderable && renderProjection ? renderProjection(renderable, renderOptions) : null
 		const streamingHold = handoffActive && renderProjection
 			? renderProjection({ version: 1, turn: projectionTurn, text: handoff.text, mode: 'markdown', warnings: [] }, Object.assign({}, renderOptions, {
@@ -943,7 +1091,8 @@ function createTavernStoryTranscriptFeature(deps) {
 				onFrameReady: undefined
 			}))
 			: null
-		const rawBody = rendered || markdown(row.text, { greeting: row.greeting, streaming: row.streaming })
+		const fallbackText = typeof stripPluginCardSlots === 'function' ? stripPluginCardSlots(row.text) : row.text
+		const rawBody = rendered || markdown(fallbackText, { greeting: row.greeting, streaming: row.streaming })
 		const legacyGreeting = !row.streaming && row.greeting && trustedCardMode && typeof mountTavernLegacyMessage === 'function'
 		const greetingSource = helper?.messages?.[0]?.message ?? row.text ?? ''
 		const bodyNode = legacyGreeting
@@ -1039,7 +1188,8 @@ function createTavernStoryTranscriptFeature(deps) {
 					})
 				}
 				return row.reasoningText
-					? h(StoryTurnReasoningBox, {
+					? h(TavernReasoningBox, {
+						wholeTurn: true,
 						key: 'reasoning-static',
 						text: row.reasoningText,
 						live: row.streaming === true && row.reasoningLive === true,
@@ -1084,75 +1234,6 @@ function createTavernStoryTranscriptFeature(deps) {
 				view: props.helperView, latest: props.latest, latestTurn: props.latestTurn, host: props.host, turnFooter: props.turnFooter }))
 	})
 
-	function StoryTurnReasoningBox({ text, live, reasoningView, depth }) {
-		const active = live === true
-		const displayText = typeof formatTavernReasoningText === 'function'
-			? formatTavernReasoningText(text, { view: reasoningView, depth })
-			: String(text || '')
-		const detailsRef = React.useRef(null)
-		const preRef = React.useRef(null)
-		const scrollStateRef = React.useRef({
-			pinned: true,
-			prevActive: active,
-			lastTop: 0,
-			programmaticTop: null
-		})
-		const syncToBottom = React.useCallback(function () {
-			const pre = preRef.current
-			const details = detailsRef.current
-			if (!pre || !active || !scrollStateRef.current.pinned) return
-			if (details && details.open === false) return
-			const floor = Math.max(0, pre.scrollHeight - pre.clientHeight)
-			if (floor <= 0) {
-				scrollStateRef.current.lastTop = pre.scrollTop
-				return
-			}
-			if (floor - pre.scrollTop > 1) {
-				pre.scrollTop = floor
-				const actual = pre.scrollTop
-				scrollStateRef.current.programmaticTop = actual
-				scrollStateRef.current.lastTop = actual
-			}
-		}, [active])
-		React.useEffect(function () {
-			const state = scrollStateRef.current
-			if (active && !state.prevActive) state.pinned = true
-			state.prevActive = active
-			if (!displayText) return
-			syncToBottom()
-		}, [active, displayText, syncToBottom])
-		const onScroll = React.useCallback(function (event) {
-			const el = event && event.currentTarget
-			if (!el) return
-			const state = scrollStateRef.current
-			const top = el.scrollTop
-			const floor = Math.max(0, el.scrollHeight - el.clientHeight)
-			if (floor - top <= 16) {
-				state.pinned = true
-			} else if (state.programmaticTop !== null && Math.abs(top - state.programmaticTop) <= 1) {
-				// 忽略自身同步滚动触发的异步 scroll 事件，防止新分片继续撑高内容时误判为上翻
-			} else if (top < state.lastTop - 1 || state.programmaticTop === null) {
-				state.pinned = false
-			}
-			state.programmaticTop = null
-			state.lastTop = top
-		}, [])
-		const onToggle = React.useCallback(function (event) {
-			if (event && event.currentTarget && event.currentTarget.open && active && scrollStateRef.current.pinned) {
-				syncToBottom()
-			}
-		}, [active, syncToBottom])
-		if (!displayText) return null
-		return h('details', {
-			ref: detailsRef,
-			className: 'dsh-tavern-assistant-reasoning dsh-tavern-stream-reasoning',
-			open: active,
-			onToggle: onToggle
-		},
-			h('summary', null, active ? (globalThis.__dshTavernT?.("common.29653ff3") ?? "思考中…") : (globalThis.__dshTavernT?.("common.bcc347f5") ?? "思考过程")),
-			h('pre', { ref: preRef, onScroll: onScroll }, displayText))
-	}
-
 	function StoryTurnReasoningLive({ useChat, nativeTurn, fallbackText, fallbackLive, streaming, reasoningView, depth }) {
 		const turn = useChat(function (snapshot) {
 			return snapshot && snapshot.timeline && snapshot.timeline.turns
@@ -1162,7 +1243,7 @@ function createTavernStoryTranscriptFeature(deps) {
 		const resolved = tavernStoryTranscriptTurnReasoning(turn)
 		const text = resolved.text !== '' ? resolved.text : fallbackText
 		const live = (resolved.text !== '' ? resolved.live : fallbackLive) && streaming === true
-		return h(StoryTurnReasoningBox, { text: text, live: live, reasoningView, depth })
+		return h(TavernReasoningBox, { wholeTurn: true, text, live, reasoningView, depth })
 	}
 
 	function StoryToolCalls({ calls, visibility }) {
@@ -1521,7 +1602,6 @@ function createTavernStoryTranscriptFeature(deps) {
 				regenCommittedKey: settledRegenKey
 			})
 		}, [rows, transitionSnapshot, hasLivePartialContent, isRegenerating, storyRevision, settledRegenUid, settledRegenKey])
-		const paper = typeof paperWeb !== 'undefined' ? paperWeb.useReading(sessionId) : null
 		const latest = rows.findLast(row => row.role === 'assistant')
 		const generating = Boolean(props.partial || streamView?.regenInProgress || (transitionSnapshot && transitionSnapshot.regenPhase !== null) || (props.running && rows.at(-1)?.role === 'user'))
 		const rowWindow = useTavernStoryRowWindow(sessionId)
@@ -1544,7 +1624,7 @@ function createTavernStoryTranscriptFeature(deps) {
 		// elements by row identity. Live rows and transitions always get fresh props.
 		const heldElements = React.useMemo(() => new WeakMap(), [transcript, rowWindow.window])
 		const historyElements = React.useMemo(() => new WeakMap(), [
-			transcript, rowWindow.window, paper, storyBusy, sessionId, projectionView, props.view, helperView,
+			transcript, rowWindow.window, storyBusy, sessionId, projectionView, props.view, helperView,
 			props.executeSlash, props.frameOwner, props.loadImage, props.renderFactorySlot, props.showPlayProcess,
 			showStreamReasoning, props.showDamperStatus, props.useChat, latest?.legacyTurn, props.turnFooter
 		])
@@ -1614,7 +1694,7 @@ function createTavernStoryTranscriptFeature(deps) {
 				const stable = row !== latest && !row.streaming && !rowTransition
 				let element = stable && historyElements.get(row)
 				if (!element || element.props.windowRef !== windowRef) {
-					element = h(StoryTranscriptRow, { paper, windowRef, key: renderKey, row: row, transition: rowTransition, transcript: transcript, markdown: renderText, running: storyBusy,
+					element = h(StoryTranscriptRow, { windowRef, key: renderKey, row: row, transition: rowTransition, transcript: transcript, markdown: renderText, running: storyBusy,
 						sessionId: sessionId, view: projectionView, storyView: props.view, helperView: helperView, executeSlash: props.executeSlash, frameOwner: props.frameOwner,
 						loadImage: props.loadImage, renderFactorySlot: props.renderFactorySlot,
 						showPlayProcess: props.showPlayProcess, showStreamReasoning: showStreamReasoning, showDamperStatus: props.showDamperStatus, useChat: props.useChat,
@@ -1649,7 +1729,7 @@ function createTavernStoryTranscriptFeature(deps) {
 		}
 		if (readerOpen) {
 			items.push(h(TavernStoryReader, {
-				key: 'reader:' + sessionId, paper, root: readerRoot, sessionId, rows, projectionView, storyView: props.view,
+				key: 'reader:' + sessionId, root: readerRoot, sessionId, rows, projectionView, storyView: props.view,
 				readingKey, setReadingKey, helperView, executeSlash: props.executeSlash, frameOwner: props.frameOwner,
 				loadImage: props.loadImage, renderFactorySlot: props.renderFactorySlot,
 				running: props.running, failure, from: transcript?.from, loadOlder: props.loadOlder,

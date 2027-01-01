@@ -27,7 +27,7 @@
    on the input. Target the frame only, never the input inside another frame. */
 :root[data-dsh-desktop-ui] .dsh-tavern-start-search { padding-inline-start: 34px; }
 :root :is(.dsh-tavern-skills, .dsh-tavern-rx) .dsh-ui-panel-search,
-:root[data-dsh-desktop-ui] :is(.dsh-ui-panel-search, :is(.dsh-tavern-wblib .ap-pack-toolbar, .dsh-tavern-history-manager-toolbar, .dsh-wbd-detail) .ap-search > input) {
+:root[data-dsh-desktop-ui] :is(input[type="search"], .dsh-card-ui-input-host).dsh-ui-panel-search {
   box-sizing: border-box;
   min-width: 0;
   height: var(--dsh-ui-control-height);
@@ -39,7 +39,7 @@
   box-shadow: none;
 }
 :root :is(.dsh-tavern-skills, .dsh-tavern-rx) .dsh-ui-panel-search:focus-within,
-:root[data-dsh-desktop-ui] :is(.dsh-ui-panel-search, :is(.dsh-tavern-wblib .ap-pack-toolbar, .dsh-tavern-history-manager-toolbar, .dsh-wbd-detail) .ap-search > input):focus-within {
+:root[data-dsh-desktop-ui] :is(input[type="search"], .dsh-card-ui-input-host).dsh-ui-panel-search:focus-within {
   border-color: var(--dsh-ui-accent);
   box-shadow: none;
   outline: var(--dsh-ui-focus-ring);
@@ -227,7 +227,11 @@
 :root[data-dsh-desktop-ui] .dsh-tavern-card-batch .dsh-card-ui-btn:not(.dsh-card-ui-icon-btn) { padding-inline: var(--dsh-ui-space-2); }
 :root[data-dsh-desktop-ui] .dsh-tavern-card-picker.is-gallery .dsh-tavern-card-picker-head { margin-bottom: var(--dsh-ui-space-3); }
 
-/* Status owns the toolbar and labels. Cards and plugins own their bodies. */
+/* A panel action can also live in a form portalled outside the sidebar. */
+:root .dsh-ui-btn.dsh-tavern-btn {
+  min-height: var(--dsh-ui-control-height);
+  padding-block: 0;
+}
 :root .dsh-ui-actions {
   display: flex;
   align-items: center;
@@ -235,6 +239,8 @@
   gap: var(--dsh-ui-space-2);
   min-width: 0;
 }
+
+/* Status owns the toolbar and labels. Cards and plugins own their bodies. */
 :root[data-dsh-desktop-ui] .fork-status-body {
   box-sizing: border-box;
   width: 100%;

@@ -995,7 +995,8 @@ function GalStage(props) {
     React.useEffect(() => { setPicturePaused(false); }, [auto, insertPageKey]);
     // the page that has just closed fades out for leaveMs over the stage (not when skipping or with reduced motion)
     const lastPicture = React.useRef(null), [leavingPicture, setLeavingPicture] = React.useState(null);
-    React.useEffect(() => {
+    // Mount the fading page before paint so the menu cannot flash between the two pages.
+    React.useLayoutEffect(() => {
         if (insertPicture) { lastPicture.current = insertPicture; setLeavingPicture(null); return; }
         const gone = lastPicture.current; lastPicture.current = null;
         if (!gone || skipping || reading.reducedMotion === true) return;
@@ -1500,6 +1501,7 @@ function GalStage(props) {
     const voiceWindow = skipping || backlog || awaiting ? [] : leasing ? [...new Map(pages.slice(page).filter(row => row.voice).map(row => [JSON.stringify([row.voice.owner,row.voice.id]), row.voice])).values()].slice(0, entryGate.visible ? Infinity : 1)
         : stageVoiceWindowFromIndex(sessionId,runtime.textIndex,turn,pages,page,config,entryGate.visible ? Infinity : 1);
     React.useEffect(() => {
+        voicePlayer.prioritize(voiceWindow);
         for (const handle of voiceWindow) void handle.prefetch?.();
         voicePlayer.prioritize(voiceWindow);
     },[sessionId,JSON.stringify(voiceWindow.map(handle=>[handle.owner,handle.id]))]);

@@ -163,6 +163,9 @@ function DshButton(props) {
     const size = p.size || "md";
     const cls = [
         "dsh-ui-btn",
+        // Panel skins and touch sizing still select the original class names.
+        p.panel ? "dsh-tavern-btn" : "",
+        p.panel && variant !== "secondary" ? variant : "",
         "is-" + variant,
         "is-" + size,
         p.loading ? "is-loading" : "",
@@ -174,6 +177,7 @@ function DshButton(props) {
         disabled: Boolean(p.disabled || p.loading),
         title: p.title,
         "aria-label": p.ariaLabel || p["aria-label"],
+        "aria-expanded": p["aria-expanded"],
         "aria-pressed": p.pressed != null ? Boolean(p.pressed) : p["aria-pressed"],
         onClick: p.onClick,
         ref: p.buttonRef,
@@ -684,6 +688,109 @@ function attachDomSlidingIndicator(container, options) {
     return { update: update, dispose: dispose };
 }
 
+// Host tabs can be replaced without a React unmount on our side. Watch only
+// their rows for selection changes and discover new rows in added subtrees.
+function watchHostTabRows(doc, { selector, attributes, indicator, layout, subscribe, ignoreSessions }) {
+    const view = doc?.defaultView, Observer = view?.MutationObserver;
+    if (!doc?.body || !Observer) return () => {};
+    const rows = new Map();
+    // data-sidebar-drawer is on the entire mobile shell, including its chat header.
+    const ignored = "[data-chat-flow], [data-conversation-scroll], [data-sidebar-right-panel], [data-dsh-bottom-panel], [data-sidebar-scrollport]"
+        + (ignoreSessions ? ", [data-conversation-session]" : "");
+    const isIndicator = node => node.nodeType === 1 && node.hasAttribute("data-dsh-host-tab-indicator");
+    let frame = 0, animate = false;
+    function release(entry) {
+        entry.observer.disconnect();
+        entry.indicator.dispose();
+    }
+    function update() {
+        frame = 0;
+        const allowAnimate = animate;
+        animate = false;
+        for (const [row, entry] of rows) {
+            if (row.isConnected) continue;
+            release(entry);
+            rows.delete(row);
+        }
+        if (!rows.size) return;
+        layout?.(rows.keys());
+        for (const entry of rows.values()) entry.indicator.update(allowAnimate);
+    }
+    function schedule(allowAnimate) {
+        if (allowAnimate) animate = true;
+        if (!frame) frame = view.requestAnimationFrame ? view.requestAnimationFrame(update) : view.setTimeout(update, 0);
+    }
+    function watch(row) {
+        if (rows.has(row) || !row.isConnected) return;
+        const slider = attachDomSlidingIndicator(row, indicator(row));
+        const observer = new Observer(records => {
+            // Ignore our own indicator insertions and theme class updates.
+            for (const record of records) {
+                if (isIndicator(record.target)) continue;
+                if (record.type === "childList" && [...record.addedNodes, ...record.removedNodes].every(isIndicator)) continue;
+                schedule(true);
+                break;
+            }
+        });
+        observer.observe(row, { childList: true, subtree: true, attributes: true, attributeFilter: attributes });
+        rows.set(row, { observer, indicator: slider });
+        schedule(false);
+    }
+    const bodyObserver = new Observer(records => {
+        for (const row of rows.keys()) {
+            if (!row.isConnected) { schedule(false); break; }
+        }
+        // Streaming chat updates and sidebar redraws never require a document scan.
+        const skipped = new Map();
+        for (const { target, addedNodes } of records) {
+            if (!addedNodes.length) continue;
+            if (!skipped.has(target)) skipped.set(target, Boolean(target.closest(ignored)));
+            if (skipped.get(target)) continue;
+            for (const node of addedNodes) {
+                if (node.nodeType !== 1 || isIndicator(node)) continue;
+                if (node.matches(selector)) watch(node);
+                if (node.firstElementChild) for (const row of node.querySelectorAll(selector)) watch(row);
+            }
+        }
+    });
+    bodyObserver.observe(doc.body, { childList: true, subtree: true });
+    for (const row of doc.querySelectorAll(selector)) watch(row);
+    const unsubscribe = subscribe?.(() => schedule(false));
+    return function () {
+        unsubscribe?.();
+        bodyObserver.disconnect();
+        rows.forEach(release);
+        rows.clear();
+        if (frame) {
+            if (view.cancelAnimationFrame) view.cancelAnimationFrame(frame);
+            else view.clearTimeout(frame);
+        }
+    };
+}
+
+// Tabs and single-choice rows share one Tab stop. Use item positions for
+// keyboard focus so ids need not be CSS selectors and disabled items are skipped.
+function dshChoiceNavigation(count, selected, disabledAt, select, vertical = false) {
+    const enabled = [];
+    for (let i = 0; i < count; i++) if (!disabledAt(i)) enabled.push(i);
+    const stop = enabled.includes(selected) ? selected : enabled[0];
+    function onKeyDown(event) {
+        if (!enabled.length || event.defaultPrevented || event.nativeEvent?.isComposing) return;
+        const at = enabled.indexOf(stop);
+        let next;
+        if (event.key === "Home") next = 0;
+        else if (event.key === "End") next = enabled.length - 1;
+        else if (event.key === "ArrowRight" || (vertical && event.key === "ArrowDown")) next = at + 1;
+        else if (event.key === "ArrowLeft" || (vertical && event.key === "ArrowUp")) next = at - 1;
+        else return;
+        event.preventDefault();
+        const index = enabled[(next + enabled.length) % enabled.length];
+        event.currentTarget.querySelectorAll(":scope > button")[index]?.focus();
+        if (index !== selected) select(index);
+    }
+    return { stop, onKeyDown };
+}
+
 function DshTabs(props) {
     const h = React.createElement;
     const p = props || {};
@@ -694,22 +801,8 @@ function DshTabs(props) {
         selector: 'button[aria-selected="true"]',
         deps: [items.length],
     });
-    function onKeyDown(event) {
-        if (!items.length) return;
-        const enabled = items.filter(item => !item.disabled);
-        if (!enabled.length) return;
-        const idx = enabled.findIndex(item => item.id === p.value);
-        let next = null;
-        if (event.key === "ArrowRight") next = enabled[(idx + 1 + enabled.length) % enabled.length];
-        else if (event.key === "ArrowLeft") next = enabled[(idx - 1 + enabled.length) % enabled.length];
-        else if (event.key === "Home") next = enabled[0];
-        else if (event.key === "End") next = enabled[enabled.length - 1];
-        if (!next) return;
-        event.preventDefault();
-        if (typeof p.onChange === "function") p.onChange(next.id);
-        const btn = listRef.current && listRef.current.querySelector('[data-dsh-tab="' + String(next.id).replace(/"/g, '\\"') + '"]');
-        if (btn && typeof btn.focus === "function") btn.focus();
-    }
+    const { stop, onKeyDown } = dshChoiceNavigation(items.length, items.findIndex(item => item.id === p.value),
+        i => items[i].disabled, i => p.onChange?.(items[i].id));
     const cls = ["dsh-ui-tabs", p.className || ""].filter(Boolean).join(" ");
     return h("div", {
         ref: listRef,
@@ -717,7 +810,7 @@ function DshTabs(props) {
         role: "tablist",
         "aria-label": p.label || p["aria-label"],
         onKeyDown,
-    }, sliding.element, items.map(item => {
+    }, sliding.element, items.map((item, index) => {
         const selected = item.id === p.value;
         return h("button", {
             key: item.id,
@@ -725,7 +818,7 @@ function DshTabs(props) {
             role: "tab",
             "data-dsh-tab": item.id,
             "aria-selected": selected,
-            tabIndex: selected ? 0 : -1,
+            tabIndex: index === stop ? 0 : -1,
             disabled: Boolean(item.disabled),
             className: "dsh-ui-tab" + (selected ? " is-active" : ""),
             onClick: () => { if (!item.disabled && typeof p.onChange === "function") p.onChange(item.id); },

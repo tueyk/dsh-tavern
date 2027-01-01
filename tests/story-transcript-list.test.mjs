@@ -14,11 +14,12 @@ import { pruneSupersededTailPlayerInputs } from '../tavern-plugin/lib/domain/rol
 
 const dataSource = await readFile(new URL('../tavern-plugin/src/client/features/story-transcript-data.js', import.meta.url), 'utf8').then(withStyleReferenceProtocol)
 const refreshSource = await readFile(new URL('../tavern-plugin/src/client/modules/session-refresh-controller.js', import.meta.url), 'utf8')
+const reasoningBoxSource = await readFile(new URL('../tavern-plugin/src/client/ui/reasoning-box.js', import.meta.url), 'utf8')
 const listSource = await readFile(new URL('../tavern-plugin/src/client/features/story-transcript-list.js', import.meta.url), 'utf8')
 const messageFrameSource = await readFile(new URL('../tavern-plugin/src/client/ui/message-frame.js', import.meta.url), 'utf8')
 const messageFrameProjectionSlice = messageFrameSource.slice(
 	messageFrameSource.indexOf('function htmlPartHasPresentation('),
-	messageFrameSource.indexOf('function TavernAssistantReasoningBox(')
+	messageFrameSource.indexOf('function renderTavernAssistantBlocks(')
 )
 const deletionSource = await readFile(new URL('../tavern-plugin/src/client/features/message-deletion.js', import.meta.url), 'utf8')
 const playControlsSource = await readFile(new URL('../tavern-plugin/src/client/features/play-controls.js', import.meta.url), 'utf8')
@@ -60,7 +61,7 @@ function createPage(t, extra) {
 		vm.runInContext(deletionSource, context)
 		vm.runInContext('globalThis.__storyMessageDeletion = messageDeletionFeature', context)
 	}
-	vm.runInContext(listSource, context)
+	vm.runInContext(reasoningBoxSource + listSource, context)
 	return { dom, context, roots }
 }
 
@@ -872,9 +873,7 @@ test('重生成中途收到未提交的中间版本 transcript 时不提前清�
 test('长会话追加流式正文时只解析一次新正文，不重扫已提交历史或重估屏外楼层', async t => {
 	class ObserverStub { observe() {} unobserve() {} disconnect() {} }
 	let historyElements = 0
-	let paper = null
 	const page = createPage(t, {
-		paperWeb: { useReading: () => paper },
 		IntersectionObserver: ObserverStub, ResizeObserver: ObserverStub,
 		React: { ...React, createElement(type, props, ...children) {
 			if (props?.row && props.row.legacyTurn < 102 && props.transcript) historyElements++
@@ -912,9 +911,6 @@ test('长会话追加流式正文时只解析一次新正文，不重扫已提�
 	assert.match(page.dom.window.document.querySelector('main').textContent, /开头，第二段，第三段/)
 	assert.deepEqual({ scans, estimates, joins }, { scans: 0, estimates: 0, joins: 2 })
 	assert.equal(historyElements, 0, '流式追加不重新创建历史行元素')
-	paper = { catalog: {}, compiled: {} }
-	await act(async () => root.render(element(next)))
-	assert.ok(historyElements > 0, '纸上剧场载入后仍会更新已挂载的历史行')
 	historyElements = 0
 	await act(async () => root.render(React.cloneElement(element(next), { showPlayProcess: true })))
 	assert.ok(historyElements > 0, '修改显示偏好仍会更新已挂载的历史行')

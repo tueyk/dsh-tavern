@@ -74,6 +74,7 @@ final class PaperManager extends Dialog {
     private String filter = "", search = "";
     private boolean promptExpanded, plain;
     private int scene, previewMode;
+    private final List<String> pinnedPreviewKeys = new ArrayList<>();
     private Runnable applyDraft, stopStream;
     private Consumer<JSONObject> imageResult, riveResult;
     private float startX, startY;
@@ -506,6 +507,71 @@ final class PaperManager extends Dialog {
                         drawLine(canvas, m + cw * 0.34f, ly, w - m - dp(4), ly, rule, s);
                     }
                     break;
+                case "vitals":
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(s * 2);
+                    paint.setColor(inkLine);
+                    canvas.drawRoundRect(cardRect, dp(3), dp(3), paint);
+                    linePath.reset();
+                    linePath.moveTo(m + dp(4), cy);
+                    linePath.lineTo(cx - dp(7), cy);
+                    linePath.lineTo(cx - dp(3), cy - dp(10));
+                    linePath.lineTo(cx + dp(2), cy + dp(9));
+                    linePath.lineTo(cx + dp(6), cy);
+                    linePath.lineTo(w - m - dp(4), cy);
+                    paint.setColor(red);
+                    canvas.drawPath(linePath, paint);
+                    break;
+                case "postcard":
+                case "archive":
+                case "newspaper":
+                case "scroll":
+                case "receipt":
+                case "phone": {
+                    boolean phone = "phone".equals(template);
+                    boolean scroll = "scroll".equals(template);
+                    if (phone || scroll || "receipt".equals(template)) {
+                        cardRect.inset((cw - ch * (phone ? .55f : .8f)) / 2, 0);
+                    }
+                    float left = cardRect.left, right = cardRect.right;
+                    paint.setStyle(Paint.Style.FILL);
+                    paint.setColor(paper);
+                    canvas.drawRoundRect(cardRect, dp(3), dp(3), paint);
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setStrokeWidth(phone ? 2 * s : s);
+                    paint.setColor(inkLine);
+                    canvas.drawRoundRect(cardRect, dp(3), dp(3), paint);
+                    if ("postcard".equals(template) || "archive".equals(template)) {
+                        drawLine(canvas, cx, m + dp(4), cx, h - m - dp(4), rule, s);
+                        drawLine(canvas, right - dp(12), m + dp(8), right - dp(4), m + dp(8), red, dp(7));
+                        right = cx;
+                    } else if (scroll) {
+                        drawLine(canvas, left - dp(3), m, right + dp(3), m, rule, dp(4));
+                        drawLine(canvas, left - dp(3), h - m, right + dp(3), h - m, rule, dp(4));
+                    } else if (phone) {
+                        drawLine(canvas, cx - dp(3), h - m - dp(4), cx + dp(3), h - m - dp(4), inkLine, s);
+                    } else if ("newspaper".equals(template)) {
+                        drawLine(canvas, cx, cy - dp(3), cx, h - m - dp(4), rule, 3 * s);
+                    }
+                    drawLine(canvas, left + dp(4), cy - dp(8), right - dp(4), cy - dp(8), red, 3 * s);
+                    drawLine(canvas, left + dp(4), cy, right - dp(4), cy, inkLine, s);
+                    drawLine(canvas, left + dp(4), cy + dp(5), right - dp(7), cy + dp(5), rule, s);
+                    break;
+                }
+                case "watch": {
+                    float radius = ch * .4f;
+                    paint.setStyle(Paint.Style.STROKE);
+                    paint.setColor(inkLine);
+                    paint.setStrokeWidth(2 * s);
+                    canvas.drawCircle(cx, cy + s, radius, paint);
+                    drawLine(canvas, cx, cy - radius, cx, m, rule, 4 * s);
+                    drawLine(canvas, cx, cy, cx, cy - radius * .65f, red, 2 * s);
+                    drawLine(canvas, cx, cy, cx + radius * .55f, cy + radius * .25f, inkLine, 2 * s);
+                    break;
+                }
+                case "tarot":
+                    cardRect.inset((cw - ch * .7f) / 2, 0);
+                    // fall through
                 case "widget":
                     paint.setStyle(Paint.Style.FILL);
                     paint.setColor(paper);
@@ -1102,13 +1168,15 @@ final class PaperManager extends Dialog {
         }
 
         if (PaperCatalog.usesArtList(template) || PaperCatalog.usesFixedImage(template)) {
-            section(PaperCatalog.supportsSkin(template) && !PaperCatalog.usesArtList(template) ? "表面纹理 / 底图（可选）" : "画面");
+            boolean tarot = "tarot".equals(template);
+            section(tarot ? "牌背底图（可选）" : PaperCatalog.supportsSkin(template) && !PaperCatalog.usesArtList(template) ? "表面纹理 / 底图（可选）" : "画面");
+            if (tarot) label(body, "选图和上传只改变牌背。正面按牌名匹配 78 张韦特塔罗。", 13, secondary, false);
             boolean hasCustomCover = draft.has("coverUpload") || !draft.optString("coverDigest").isEmpty();
             if (!hasCustomCover) {
                 LinearLayout choices = strip();
                 if (PaperCatalog.usesFixedImage(template)) {
                     String curImg = draft.optString("imageId");
-                    TextView none = button(choices, "无图", () -> {
+                    TextView none = button(choices, tarot ? "默认牌背" : "无图", () -> {
                         put(draft, "imageId", "");
                         top().y = scroll.getScrollY();
                         editor(original, draft);
@@ -1396,9 +1464,13 @@ final class PaperManager extends Dialog {
         edit.setMaxLines(6);
         edit.setVerticalScrollBarEnabled(true);
         LinearLayout insert = strip();
-        for (JSONObject p : model.allItems()) if (model.active(p)) {
+        for (JSONObject p : model.allItems()) if (!"dropcap".equals(p.optString("template")) && p.optJSONArray("sample") != null) {
             button(insert, "＋ " + p.optString("trigger"), () -> {
-                int at = Math.max(0, edit.getSelectionEnd());
+                String key = p.optString("key");
+                pinnedPreviewKeys.remove(key);
+                pinnedPreviewKeys.add(0, key);
+                int at = edit.getSelectionEnd();
+                if (at < 0) at = edit.getText().length();
                 edit.getText().insert(at, "\n\n" + PaperCatalog.sample(p) + "\n\n");
             });
         }
@@ -1413,7 +1485,7 @@ final class PaperManager extends Dialog {
             });
             if (previewMode == i) tab.setBackground(round(tint, false));
         }
-        if (!model.enabled) label(body, "仅试读已选组件，本卡仍未开启。", 13, secondary, false);
+        label(body, "可实时插入和试用目录内任意组件，不会改变本卡已选组件。" + (model.enabled ? "" : "本卡总开关仍未开启。"), 13, secondary, false);
         LinearLayout actions = strip();
         button(actions, "恢复默认", () -> {
             if (scene < model.scenes.size()) edit.setText(model.scenes.get(scene).optString("text"));
@@ -1463,7 +1535,7 @@ final class PaperManager extends Dialog {
         put(payload, "readingMode", previewMode == 1 ? "quiet" : previewMode == 2 ? "stream" : "book");
         put(payload, "dark", previewMode == 1 || (previewMode == 0 && dark));
         put(payload, "reduced", model.reduced);
-        put(payload, "catalog", model.toPreviewCatalog());
+        put(payload, "catalog", model.toPreviewCatalog(pinnedPreviewKeys));
         put(payload, "text", story);
         put(payload, "plain", plain);
         put(payload, "streaming", streaming);

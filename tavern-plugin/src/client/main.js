@@ -679,7 +679,7 @@ window.__ModuleLoader__.load({
 					error ? h("div", { className: "dsh-tavern-dock-error", role: "alert" }, error) : null,
 					notice ? h("div", { className: "dsh-tavern-question-sub dsh-tavern-mobile-import-notice", role: "status" }, notice) : null,
 					h("div", { className: "dsh-tavern-mobile-import-tools" },
-						h("input", { className: "dsh-tavern-mobile-import-search", type: "search", value: filter, placeholder: (globalThis.__dshTavernT?.("main.ab99db5a") ?? "筛选文件名"), disabled: busy, onChange: function (event) { setFilter(event.target.value); } }),
+						h(SearchBox, { panel: true, bare: true, inputClassName: "dsh-tavern-mobile-import-search", value: filter, label: (globalThis.__dshTavernT?.("main.ab99db5a") ?? "筛选文件名"), disabled: busy, onChange: setFilter }),
 						h("select", { className: "dsh-tavern-mobile-import-sort", value: sort, disabled: busy, "aria-label": (globalThis.__dshTavernT?.("main.3bf3689a") ?? "排序方式"), onChange: function (event) { const value = event.target.value; setSort(value); saveMobileImportSort(value); } },
 							MOBILE_IMPORT_SORTS.map(function (option) { return h("option", { key: option.id, value: option.id }, option.label); }))),
 					selecting ? h("div", { className: "dsh-tavern-mobile-import-selection" },
@@ -886,6 +886,8 @@ window.__ModuleLoader__.load({
 			// Wait that window out instead of reporting it; a lasting failure still surfaces.
 			const RESTART_STATUSES = [401, 404, 502, 503, 504];
 			async function fetchThroughRestart(url, request) {
+				// A lost response does not prove that a recording was never forwarded.
+				if (method === 'phoneCallHear' || method === 'appendSpeechRecognition') return fetch(url, request);
 				const deadline = Date.now() + 8000;
 				for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
 					const response = await fetch(url, request);
@@ -1470,6 +1472,7 @@ function formatTavernReasoningText(text, options = {}) {
 // @include features/send-motion.js
 // @include features/native-composer.js
 // @include features/player-action-draft.js
+// @include features/turn-repair-draft.js
 
 // @include features/reply-observer.js
 
@@ -1479,6 +1482,7 @@ function formatTavernReasoningText(text, options = {}) {
 
 // @include features/cast-stage.js
 
+// @include ui/reasoning-box.js
 // @include ui/message-frame.js
 
 // @include modules/optimistic-story-transitions.js
@@ -1492,12 +1496,6 @@ function formatTavernReasoningText(text, options = {}) {
 // @include host/chat-flow.js
 // @include modules/turn-rail.js
 // @include modules/story-transition-cover.js
-// @include-esm paper/client.js as paperWebModule
-const paperWeb = paperWebModule.createPaperWeb({
-    React, rpc, LargeModal, Switch, useSessionCardField, subscribePackChanges,
-    loadScript: forkLoadScript, loadPixi: loadPixiRuntime,
-    createRoot: element => require('react-dom/client').createRoot(element)
-});
 // @include features/story-transcript-list.js
 // @include features/story-reader.js
 
@@ -1833,7 +1831,7 @@ function clipReplayCore() {
 					id: "dsh-tavern:stage-config", title: (globalThis.__dshTavernT?.("common.62fff889") ?? "舞台引擎"), order: 9.75, single: true,
 					component: TavernStageConfigTab
 				}), "dsh-tavern: stage config tab");
-				tavernUiExtensions.service.registerStartGroup({ title: (globalThis.__dshTavernT?.("main.c488f281") ?? "舞台装置"), tabs: ["dsh-tavern:bubbles", "dsh-tavern:stage-config", "dsh-tavern:paper-theater"] });
+				tavernUiExtensions.service.registerStartGroup({ title: (globalThis.__dshTavernT?.("main.c488f281") ?? "舞台装置"), tabs: ["dsh-tavern:bubbles", "dsh-tavern:stage-config"] });
 			}
 			// Registered with the core, not with the optional stage client: its page holds and waits for the client itself
 			// (StageClientWait), so a tab left open while the client is unloaded keeps its view.
@@ -2112,16 +2110,19 @@ function clipReplayCore() {
 				const scope = ctx.sessions.scope(props.sessionId);
 				const conversation = ctx.get("conversation");
 				if (!scope || !conversation || (typeof props.useAccess === "function" && props.useAccess("session/prompt") === false)) return null;
-				return React.createElement(TavernPlayerActionComposer, {
+				const input = conversation.input.for(scope);
+				return React.createElement(React.Fragment, null, React.createElement(TavernTurnRepairDraft, {
+					key: props.sessionId, sessionId: props.sessionId, input: input, inputActions: props.inputActions
+				}), React.createElement(TavernPlayerActionComposer, {
 					sessionId: props.sessionId,
-					input: conversation.input.for(scope),
+					input: input,
 					openCard: function (cardPath) {
 						if (!cardPath) return;
 						void openTavernSidebarTab(ctx, { type: "dsh-tavern:cards", meta: { cardPath: cardPath } }, { sessionId: props.sessionId }).then(function (opened) {
 							if (opened) expandTavernRightColumn(ctx);
 						});
 					}
-				});
+				}));
 			})), "dsh-tavern: player action draft");
 			ctx.effect(function () {
 				return slots.inject("conversation.input.right", function () { return slots.register({

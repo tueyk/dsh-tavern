@@ -61,9 +61,18 @@ async function setup(t) {
     source('inline-fragment.js'),
     source('../../lib/domain/plugin-text-segments.js').split('export {')[0],
     slice('features/plugin-extensions.js', 'function TavernPluginMediaItem', 'function TavernPluginActionButtons'),
+    slice('features/plugin-extensions.js', 'function createTavernUiExtensions', 'const tavernUiExtensions = createTavernUiExtensions()'),
     `const bindTavernFontZoom=()=>()=>{},installTavernTextColors=()=>({dispose(){}}),findTavernQuoteRanges=()=>[];
-    const tavernUiExtensions={markers:()=>window.markers || []},useTavernUiExtensions=()=>{};
-    const tavernPluginAllowed=()=>true,tavernPluginBoundary=()=>React.Fragment;
+    const DshUi=null, tavernUiExtensions=createTavernUiExtensions();
+    tavernUiExtensions.markers=()=>window.markers || [];
+    tavernUiExtensions.attachHost({betterSidebar:{registerTab(){return ()=>{}}}});
+    tavernUiExtensions.attachPanelOpener((id,gameId)=>window.onOpenPanel?.(id,gameId));
+    const useTavernCardPluginScopes=()=>{};
+    const useTavernUiExtensions=()=>React.useSyncExternalStore(tavernUiExtensions.subscribe,tavernUiExtensions.getSnapshot);
+    const tavernPluginAllowed=(owner,gameId)=>window.pluginAllowed?.(owner,gameId) ?? true,tavernPluginBoundary=()=>React.Fragment;
+    window.installTheater=()=>tavernUiExtensions.service.registerPanel.call({
+      ctx:{fiber:{name:"dsh-tavern-paper-theater"}}
+    },{id:"paper-theater",title:"纸上剧场",render:()=>null});
     const useTavernPluginMedia=(_,turn)=>({items:turn===1 ? window.images || [] : []});
     const tavernPluginMediaUrl=(_,item)=>item.attachment;
     const openSceneImagePreview=url=>window.preview=url;
@@ -120,7 +129,7 @@ test('移动顶栏在快捷入口折叠、移除更多后仍能从全屏右侧�
   await page.evaluate(() => send('close'))
   await page.addStyleTag({ content: source('../../lib/client-assets/theme.css') })
   await page.addScriptTag({ content: [
-    source('features/conversation-header.js'), source('tab-icons.js'),
+    source('ui/header-menu-portal.js'), source('features/conversation-header.js'), source('tab-icons.js'),
     slice('modules/sidebar-start.js', 'const TAVERN_START_ICON_PATHS', 'function tavernStartGroups'),
     slice('modules/sidebar-start.js', 'const TAVERN_HEADER_MOBILE_LIMIT', 'function tavernMobileHeader'),
     slice('phone-play.js', 'const PHONE_ICONS', 'function phoneModFullscreenOn'),
@@ -185,7 +194,7 @@ test('只有本机主文档端口确认后才提供阅读入口，断开时撤�
   assert.equal(bridge.available(), true)
   assert.equal(bridge.theater(), false)
   port.onmessage({ data: '{"type":"attached","paperTheater":1}' })
-  assert.equal(bridge.theater(), true)
+  assert.equal(bridge.theater(), false)
   bridge.listen(data => messages.push(data.type))
   port.onmessage({ data: '{"type":"off"}' })
   assert.equal(bridge.available(), false)
@@ -193,36 +202,35 @@ test('只有本机主文档端口确认后才提供阅读入口，断开时撤�
   assert.deepEqual(messages, ['ready', 'close'])
 })
 
-test('阅读器未打开时 paperTheaterSave 仍可保存并回传结果，阅读器传递人物卡摘要', browser, async t => {
+test('原生阅读器 Aa 始终跟随独立纸上剧场面板注册与当前对局可用性', browser, async t => {
   const page = await setup(t)
-  await page.evaluate(() => send('close'))
-  const saved = await page.evaluate(async () => {
-    const refreshed = []
-    window.paperWeb = {
-      save: async (sessionId, payload) => ({ revision: 2, view: { card: payload.card, revision: 2, enabled: payload.enabled } }),
-      refresh: card => refreshed.push(card),
-      read: async () => ({ card: 'cards/雾港.json', revision: 1, enabled: true, groups: [] }),
-      summary: () => '3 个组件'
-    }
-    window.liveTavernView = { getSnapshot: () => ({ view: { card: { name: '雾港', path: 'cards/雾港.json' } } }) }
-    send('attached', { paperTheater: 1 })
-    send('paperTheaterSave', { sessionId: 'demo', requestId: 9, payload: { card: 'cards/雾港.json', enabled: true, revision: 1 } })
-    await new Promise(r => setTimeout(r, 30))
-    tavernNativeReader.manage('demo')
-    await new Promise(r => setTimeout(r, 30))
-    return {
-      refreshed,
-      savedPacket: packets.findLast(p => p.type === 'paperTheaterSaved'),
-      openPacket: packets.findLast(p => p.type === 'paperTheater')
-    }
+  await page.evaluate(() => {
+    window.panelCalls = []
+    window.onOpenPanel = (panelId, gameId) => { panelCalls.push({ panelId, gameId }); return true }
   })
-  assert.deepEqual(saved.refreshed, ['cards/雾港.json'])
-  assert.equal(saved.savedPacket.requestId, 9)
-  assert.equal(saved.savedPacket.ok, true)
-  assert.equal(saved.savedPacket.catalog.revision, 2)
-  assert.equal(saved.openPacket.cardPath, 'cards/雾港.json')
-  assert.equal(saved.openPacket.cardName, '雾港')
-  assert.equal(saved.openPacket.catalog.card, 'cards/雾港.json')
+  // BookControls displays the Aa row only for a non-empty readingSummary.
+  assert.ok(await page.evaluate(() => !floor.readingSummary))
+  await page.evaluate(() => send('paperTheaterOpen'))
+  assert.deepEqual(await page.evaluate(() => panelCalls), [])
+  assert.ok(await page.locator('.dsh-reader').isVisible())
+  await page.evaluate(() => { window.uninstallTheater = installTheater() })
+  await page.waitForFunction(() => Boolean(floor.readingSummary))
+  await page.evaluate(() => uninstallTheater())
+  await page.waitForFunction(() => !floor.readingSummary)
+  await page.evaluate(() => send('readingSettings'))
+  assert.deepEqual(await page.evaluate(() => panelCalls), [])
+  await page.evaluate(() => {
+    window.pluginAllowed = (_, gameId) => gameId === 'current-game'
+    installTheater()
+  })
+  assert.ok(await page.evaluate(() => !floor.readingSummary))
+  await page.evaluate(() => render({ sessionId: 'current-game' }))
+  await page.waitForFunction(() => Boolean(floor.readingSummary))
+  await page.evaluate(() => send('paperTheaterOpen'))
+  await page.locator('.dsh-reader').waitFor({ state: 'detached' })
+  assert.deepEqual(await page.evaluate(() => panelCalls), [
+    { panelId: 'tavern-plugin:dsh-tavern-paper-theater:paper-theater', gameId: 'current-game' }
+  ])
 })
 
 test('正文只发给原生分页器，保存旧格式位置，忽略上一楼迟到的排版', browser, async t => {
@@ -378,7 +386,8 @@ test('阅读页保留段间插图、玩家附件和楼末图片，点图预览�
   await article.locator('summary').tap()
   const input = article.locator('input')
   await input.focus()
-  await input.press('End')
+  // End can scroll the page instead of moving the caret on macOS.
+  await input.evaluate(el => el.setSelectionRange(el.value.length, el.value.length))
   await input.press('ArrowLeft')
   assert.equal(await input.evaluate(node => node.selectionStart), 1)
   assert.equal(await page.locator('.dsh-reader-settings').count(), 0)

@@ -18,10 +18,38 @@ async function desktopPage(t) {
   await page.setContent('<!doctype html><html lang="zh"><body class="dsh-tavern-shell-active"><main data-sidebar-right-panel></main></body></html>')
   const styles = await Promise.all(['tavern', 'theme', 'mod-config', 'panels'].map(file => read('lib/client-assets/' + file + '.css')))
   await page.addStyleTag({ content: styles.join('\n') })
-  const code = await Promise.all(['ui/primitives', 'modules/host-theme', 'tab-icons', 'modules/sidebar-start'].map(file => read('src/client/' + file + '.js')))
+  const code = await Promise.all(['ui/primitives', 'inline-field', 'modules/host-theme', 'tab-icons', 'modules/sidebar-start'].map(file => read('src/client/' + file + '.js')))
   await page.addScriptTag({ content: await browserReactScript() + '\nconst React = modules.react;\n' + code.join('\n') })
   return page
 }
+
+test('标签和分段选择在选项禁用时仍有一个 Tab 入口，方向键跳过禁用项', async t => {
+  const page = await desktopPage(t)
+  await page.evaluate(() => {
+    const options = [['a', '甲'], ['b', '乙', true], ['c', '丙']]
+    const items = options.map(([id, label, disabled]) => ({ id, label, disabled }))
+    function Choice({ control }) {
+      const [value, onChange] = React.useState('b')
+      return React.createElement(control, { items, options, value, onChange })
+    }
+    modules['react-dom/client'].createRoot(document.querySelector('main')).render(
+      [DshTabs, Segmented].map((control, key) => React.createElement(Choice, { key, control })))
+  })
+  for (const role of ['tab', 'radio']) {
+    const buttons = page.getByRole(role)
+    await buttons.first().waitFor()
+    assert.deepEqual(await buttons.evaluateAll(list => list.map(el => el.tabIndex)), [0, -1, -1])
+    await buttons.first().press('ArrowRight')
+    const chosen = role === 'tab' ? 'aria-selected' : 'aria-checked'
+    for (const [key, index] of [['ArrowRight', 2], ['End', 0], ['Home', 2]]) {
+      const current = buttons.nth(index)
+      assert.equal(await current.getAttribute(chosen), 'true')
+      assert.ok(await current.evaluate(el => document.activeElement === el && el.tabIndex === 0))
+      await page.keyboard.press(key)
+    }
+    assert.equal(await buttons.first().getAttribute(chosen), 'true')
+  }
+})
 
 test('桌面开始页按栏宽排列、合并同名插件组，窗口切换不丢搜索和键盘操作', async t => {
   const page = await desktopPage(t)
@@ -63,9 +91,44 @@ test('桌面开始页按栏宽排列、合并同名插件组，窗口切换不�
   assert.equal(await search.inputValue(), '导入导出')
   await page.setViewportSize({ width: 1024, height: 800 })
   await page.locator('[data-layout="directory"]').waitFor()
+  // A composition cancellation must not clear the filter or act as a page back.
+  await search.dispatchEvent('keydown', { key: 'Escape', isComposing: true })
+  assert.equal(await search.inputValue(), '导入导出')
+  await search.press('Escape')
+  assert.equal(await search.inputValue(), '')
+  assert.ok(await search.evaluate(el => document.activeElement === el))
+  await search.fill('导入导出')
   await search.press('Tab')
   await page.keyboard.press('Enter')
   assert.equal(await page.evaluate(() => window.opened), 'dsh-tavern:transfer')
+})
+
+test('资料页和素材包搜索在各自的表单样式中仍共用面板边框、焦点和底色', async t => {
+  const page = await desktopPage(t)
+  await page.evaluate(() => {
+    document.documentElement.dataset.dshDesktopUi = ''
+    const h = React.createElement
+    const pages = ['dsh-tavern-start', 'dsh-tavern-resources dsh-tavern-skills', 'dsh-tavern-user-profile dsh-tavern-rx', 'ap-ui']
+    modules['react-dom/client'].createRoot(document.querySelector('main')).render(
+      pages.map(className => h('div', { key: className, className },
+        h(SearchBox, { panel: true, bare: className !== 'ap-ui', label: className, onChange() {} }))))
+  })
+  const fields = page.getByRole('searchbox')
+  await fields.first().waitFor()
+  assert.equal(await fields.count(), 4)
+  const styles = field => field.evaluate(el => {
+    const s = getComputedStyle(el)
+    return [s.height, s.borderRadius, s.backgroundColor, s.borderColor, s.outlineWidth]
+  })
+  const normal = await styles(fields.first())
+  await fields.first().focus()
+  const focused = await styles(fields.first())
+  assert.notEqual(focused[4], normal[4])
+  for (const field of (await fields.all()).slice(1)) {
+    assert.deepEqual(await styles(field), normal)
+    await field.focus()
+    assert.deepEqual(await styles(field), focused)
+  }
 })
 
 test('宽触屏和原生壳沿用既有布局', async t => {
@@ -170,23 +233,70 @@ test('列表返回按资料本身定位，重排后仍可见，删除或焦点�
   }
 })
 
+async function styleNarrowSidebar(page) {
+  await page.evaluate(() => {
+    document.body.classList.add('dsh-tavern-shell-active')
+    const panel = document.querySelector('main')
+    panel.setAttribute('data-sidebar-right-panel', '')
+    panel.style.cssText = 'width:300px;height:700px'
+  })
+  for (const name of ['tavern', 'theme', 'panels']) await page.addStyleTag({ content: await read('lib/client-assets/' + name + '.css') })
+}
+
+for (const touch of [false, true]) test((touch ? '触屏' : '桌面') + ' Guide 库显示和编辑共用面板按钮高度，取消只丢弃本次草稿', async t => {
+  const { page, calls } = await openTavernSettings(t, {
+    contextOptions: touch ? { hasTouch: true, viewport: { width: 390, height: 844 } } : {},
+    section: 'dsh-tavern: guide library', sessionId: 'game',
+    respond(method) {
+      if (method === 'listGuideLibrary') return { items: [{ id: 'a', name: '场景', guides: ['山顶', '河边'] }] }
+    }
+  })
+  await styleNarrowSidebar(page)
+  const card = page.locator('.dsh-tavern-guide-library')
+  const action = name => card.getByRole('button', { name, exact: true })
+  const checkLayout = async () => {
+    assert.deepEqual(await card.locator('.dsh-tavern-guide-actions button').evaluateAll(all => all.map(el => el.offsetHeight)),
+      Array(3).fill(touch ? 40 : 32))
+    assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth))
+  }
+  await card.waitFor()
+  await checkLayout()
+  await action('修改').click()
+  await checkLayout()
+  await action('添加 Guide').click()
+  assert.ok(await action('保存修改').isDisabled())
+  await card.locator('textarea').last().fill('屋外')
+  assert.ok(await action('保存修改').isEnabled())
+  await action('取消').click()
+  await action('修改').click()
+  assert.deepEqual(await card.locator('textarea').evaluateAll(all => all.map(el => el.value)), ['山顶', '河边'])
+  assert.equal(calls.some(c => /^(?:update|delete|load)GuideLibrary$/.test(c.method)), false)
+})
+
+function openPresetHub(t, { touch, preset, prompts = [], cardPersonas = { items: [] }, respond }) {
+  return openTavernSettings(t, {
+    contextOptions: touch ? { hasTouch: true, viewport: { width: 390, height: 844 } } : {},
+    section: 'dsh-tavern: preset library', sessionId: 'game',
+    respond(method, args) {
+      if (method === 'getSession') return { view: { mode: 'story', sessionId: 'game' } }
+      if (method === 'getSystemPrompts') return { systemPrompts: { prompts } }
+      if (method === 'getCardPersonas') return { cardPersonas }
+      if (method === 'listPresets') return { presets: preset ? [preset] : [], activePresetPath: '' }
+      if (method === 'getPreset') return { preset }
+      return respond?.(method, args)
+    }
+  })
+}
+
 for (const touch of [false, true]) test((touch ? '触屏' : '桌面') + '预设逐级返回，保护未保存的修改，窄栏仍能读到默认值', async t => {
   const entry = { entryKey: 'a', sourcePromptIndex: 0, name: '场景', content: '林间', role: 'system', enabled: true, edit: { promptPath: ['a'] } }
   const preset = { path: 'test.json', title: '测试预设', valid: true, recognized: true, regexCount: 0,
     entries: [entry], dshPreset: { front: [{ source: { sourcePromptIndex: 0 } }] } }
-  const { page, calls } = await openTavernSettings(t, {
-    contextOptions: touch ? { hasTouch: true, viewport: { width: 390, height: 844 } } : {},
-    section: 'dsh-tavern: preset library', sessionId: 'game',
-    respond(method) {
-      if (method === 'getSession') return { view: { mode: 'story', sessionId: 'game' } }
-      if (method === 'getSystemPrompts') return { systemPrompts: { prompts: [{ name: 'a', label: '示例', text: '用语' }] } }
-      if (method === 'getCardPersonas') return { cardPersonas: { items: [{ id: 'a', name: '示例', text: '简练' }], activeId: 'a' } }
-      if (method === 'listPresets') return { presets: [preset], activePresetPath: '' }
-      if (method === 'getPreset') return { preset }
-    }
+  const { page, calls } = await openPresetHub(t, {
+    touch, preset, prompts: [{ name: 'a', label: '示例', text: '用语' }],
+    cardPersonas: { items: [{ id: 'a', name: '示例', text: '简练' }], activeId: 'a' }
   })
-  await page.evaluate(() => { document.body.classList.add('dsh-tavern-shell-active'); document.querySelector('main').style.cssText = 'width:300px;height:700px' })
-  for (const name of ['tavern', 'theme', 'panels']) await page.addStyleTag({ content: await read('lib/client-assets/' + name + '.css') })
+  await styleNarrowSidebar(page)
   const sections = page.locator('.dsh-tavern-preset-hub-head')
   const row = page.locator('.dsh-tavern-preset-row-main')
   const back = page.locator('.dsh-ui-panel-back')
@@ -202,6 +312,15 @@ for (const touch of [false, true]) test((touch ? '触屏' : '桌面') + '预设�
       assert.ok(await page.getByLabel('新游戏默认预设', { exact: true }).evaluate(el => el.offsetWidth > 200))
       assert.equal(await page.locator('.dsh-tavern-preset-row button').count(), 1)
       await row.press('Enter')
+      const add = page.locator('.dsh-tavern-preset-detail').getByRole('button', { name: '新建条目', exact: true })
+      assert.equal(await add.evaluate(el => el.offsetHeight), touch ? 40 : 32)
+      await add.click()
+      const form = page.locator('.dsh-tavern-new-entry-form')
+      await form.waitFor()
+      assert.equal(await form.locator('[type=submit]').evaluate(el => el.offsetHeight), touch ? 40 : 32)
+      assert.deepEqual(await form.locator('button').evaluateAll(nodes => nodes.map(node => node.type)), ['button', 'submit'])
+      await form.getByRole('button', { name: '取消' }).click()
+      await form.waitFor({ state: 'detached' })
       const help = page.locator('.dsh-tavern-preset-detail .dsh-tavern-help')
       await help.getByText(/拖动调整顺序会自动保存/).waitFor()
       assert.equal(await help.getAttribute('open'), null)
@@ -229,6 +348,86 @@ for (const touch of [false, true]) test((touch ? '触屏' : '桌面') + '预设�
     assert.equal(await sections.nth(i).evaluate(el => el === document.activeElement), !touch)
   }
   assert.equal(calls.some(c => /^(?:set|update|manage|create|delete)/.test(c.method)), false)
+})
+
+test('同名预设条目和正则互不覆盖，快捷开关不提交草稿，保存失败可以原样重试', async t => {
+  const entry = { entryKey: 'same', sourcePromptIndex: 0, name: '场景', content: '林间', role: 'system', enabled: true, edit: { promptPath: ['a'], enabledPaths: ['on'] } }
+  const regex = { regexKey: 'same', name: '场景', findRegex: '林间', replaceString: '河畔', enabled: true }
+  const preset = { path: 'test.json', title: '预设', valid: true, recognized: true, entries: [entry],
+    dshPreset: { front: [{ source: { sourcePromptIndex: 0 } }] }, extractableRegexScripts: [regex] }
+  let retry = false
+  const { page, calls } = await openPresetHub(t, {
+    preset,
+    respond(method, args) {
+      if (method === 'updatePresetEntry') {
+        if (args.patch.content && !retry) { retry = true; throw new Error('临时保存失败') }
+        Object.assign(entry, args.patch)
+        return { preset: { ...preset, extractableRegexScripts: undefined } }
+      }
+      if (method === 'updatePresetRegex') { Object.assign(regex, args.patch); return { preset } }
+    }
+  })
+  await page.locator('.dsh-tavern-preset-hub-head').first().click()
+  await page.locator('.dsh-tavern-preset-row-main').click()
+  const row = page.locator('.dsh-tavern-prompt-row.role-system')
+  const script = page.locator('.dsh-tavern-prompt-row.role-regex')
+  for (const panel of [row, script]) await panel.locator('.dsh-tavern-prompt-title').click()
+  const text = row.locator('textarea')
+  const replacement = script.locator('textarea').last()
+  const saveEntry = row.getByRole('button', { name: '保存此条目' })
+  const saveRegex = script.getByRole('button', { name: '保存此正则' })
+  await text.fill('树下')
+  await replacement.fill('岸边')
+  await row.getByRole('switch').press('Space')
+  await row.locator('summary input:not(:checked):not([aria-disabled])').waitFor()
+  assert.deepEqual(calls.find(c => c.method === 'updatePresetEntry').args.patch, { enabled: false })
+  assert.equal(await text.inputValue(), '树下')
+  assert.equal(await row.getByRole('checkbox').isChecked(), false)
+  await saveEntry.click()
+  await page.getByText(/临时保存失败/).first().waitFor()
+  assert.equal(await text.inputValue(), '树下')
+  await saveEntry.click()
+  await row.locator('.dsh-tavern-prompt-title').getByText('树下').waitFor()
+  assert.equal(await replacement.inputValue(), '岸边')
+  assert.equal(regex.replaceString, '河畔')
+  await replacement.fill('河畔')
+  assert.ok(await saveRegex.isDisabled())
+  await replacement.fill('小溪边')
+  await saveRegex.click()
+  await script.locator('.dsh-tavern-prompt-editor-actions button:disabled').waitFor()
+  await page.locator('.dsh-ui-panel-back:enabled').waitFor()
+  assert.equal(regex.replaceString, '小溪边')
+  assert.equal(entry.content, '树下')
+  assert.equal(entry.enabled, false)
+})
+
+test('系统附加指令开关可连续键盘操作，保存时不丢焦点、不展开编辑器或重复写入', async t => {
+  let finish
+  const saving = new Promise(resolve => { finish = resolve })
+  const { page, calls } = await openPresetHub(t, {
+    prompts: [{ name: 'system-append', label: '附加指令', text: '示例' }],
+    async respond(method, args) {
+      if (method === 'updateTavernSettings') {
+        await saving
+        return { settings: args.patch }
+      }
+    }
+  })
+  await page.locator('.dsh-tavern-preset-hub-head').nth(1).click()
+  const row = page.locator('.dsh-tavern-system-prompt-row')
+  const toggle = row.getByRole('switch', { name: '启用 system 附加指令' })
+  await toggle.press('Enter')
+  await row.locator('input[aria-disabled=true]').waitFor()
+  await page.keyboard.press('Space')
+  assert.ok(await toggle.evaluate(el => document.activeElement === el))
+  finish()
+  await row.locator('input:checked:not([aria-disabled])').waitFor()
+  await page.keyboard.press('Space')
+  await row.locator('input:not(:checked):not([aria-disabled])').waitFor()
+  assert.equal(await row.evaluate(el => el.open), false)
+  assert.deepEqual(calls.filter(c => c.method === 'updateTavernSettings').map(c => c.args.patch), [
+    { systemAppendEnabled: true }, { systemAppendEnabled: false }
+  ])
 })
 
 test('Skill 按说明与名称检索，搜索展开和原分组独立，同名多用途返回原行', async t => {

@@ -313,7 +313,7 @@
 				search ? h("div", { className: "dsh-tavern-history-search",
 					onCompositionStart: () => { composing.current = true; },
 					onCompositionEnd: event => { composing.current = false; update(event.target.value); }
-				}, h(SearchBox, { bare: true, inputRef: input, autoFocus: true, inputClassName: "dsh-ui-panel-search",
+				}, h(SearchBox, { bare: true, inputRef: input, autoFocus: true, panel: true,
 					label: find, onChange: update, onKeyDown: handleKey })) : null,
 				h("button", { type: "button", ref: button, className: "dsh-tavern-history-search-toggle",
 					title: label, "aria-label": label, "aria-expanded": !!search, onClick: toggle }, search ? label : dshCardIcon("search", 16))) : null;
@@ -327,6 +327,25 @@
             const askUpdateConfirmRef = React.useRef(askUpdateConfirm);
             askUpdateConfirmRef.current = askUpdateConfirm;
 			const collapsed = props.collapsed;
+			const pendingNewRef = React.useRef(null);
+			const pendingExpandRef = React.useRef(false);
+			function cancelPendingNew() {
+				pendingExpandRef.current = false;
+				if (pendingNewRef.current !== null) {
+					window.clearTimeout(pendingNewRef.current);
+					pendingNewRef.current = null;
+				}
+			}
+			React.useEffect(function () {
+				if (!collapsed) {
+					pendingExpandRef.current = false;
+				} else if (!pendingExpandRef.current) {
+					cancelPendingNew();
+				}
+			}, [collapsed]);
+			React.useEffect(function () {
+				return cancelPendingNew;
+			}, []);
 			const nativeDismiss = React.useRef(null);
 			// 0.2 hosts dropped the snapshot's top-level current; the main view's retain names it now.
 			const current = props.useSessions(function (state) { return mainSessionId(state) || ""; });
@@ -387,6 +406,7 @@
 			const workbenchPanel = React.useRef(null);
 			const pickerOpener = React.useRef(null);
 			const [workbenchVisit, setWorkbenchVisit] = React.useState(0);
+			const workbenchSession = React.useRef({ open: false, id: 0 });
 			const [moreWorkbenchTasksOpen, setMoreWorkbenchTasksOpen] = React.useState(false);
 			const [pluginWorkbenchTasks, setPluginWorkbenchTasks] = React.useState([]);
 			const [workbenchTasksLoaded, setWorkbenchTasksLoaded] = React.useState(false);
@@ -993,12 +1013,16 @@
 			const initialImportRef = React.useRef(null);
 			const initialImportKindRef = React.useRef("source");
 			const playWorkspaceIdRef = React.useRef(workspaceId);
+			const playCurrentSessionRef = React.useRef(current);
 			const playWorkspaceResolverRef = React.useRef(null);
 			const playPrewarmRef = React.useRef(null);
+			const playStartInProgress = React.useRef(false);
             const startAttemptsRef = React.useRef(null);
             if (!startAttemptsRef.current) startAttemptsRef.current = createConversationAttemptStore(window.localStorage);
 			const sessionListRecoveryRef = React.useRef(null);
+			const savedOpenRef = React.useRef(null);
 			playWorkspaceIdRef.current = workspaceId;
+			playCurrentSessionRef.current = current;
 			if (playWorkspaceResolverRef.current === null) {
 				playWorkspaceResolverRef.current = createPlayWorkspaceResolver({
 					currentWorkspaceId: function () { return playWorkspaceIdRef.current; },
@@ -1007,7 +1031,12 @@
 				});
 			}
             if (playPrewarmRef.current === null) {
-                playPrewarmRef.current = createConversationPrewarmModule({ resolveWorkspace: playWorkspaceResolverRef.current });
+                playPrewarmRef.current = createConversationPrewarmModule({
+                    // Opening a card is only a preview: never register the default
+                    // resources workspace until the player confirms the start.
+                    resolveWorkspace: function (request) { return playWorkspaceResolverRef.current(request, { allowCreate: false, workspaceId: request.workspaceId }); },
+                    currentOwner: function () { return { sessionId: playCurrentSessionRef.current, workspaceId: playWorkspaceIdRef.current }; }
+                });
             }
 			if (sessionListRecoveryRef.current === null) {
 				sessionListRecoveryRef.current = createSessionListRecoveryModule(Object.assign(sessionListAdapters(props.sessions), {
@@ -1198,12 +1227,15 @@
 				void refreshWorkbenchTasks();
 			}, [picking, uiMode]);
 			function openPicker(opener) {
+				cancelPendingNew();
 				sidebarStartupHandled = true;
-				if (!picking) {
+				if (uiMode === "card" ? !workbenchSession.current.open : !picking) {
 					pickerOpener.current = opener ?? document.activeElement;
+				}
+				if (!picking && desktop && uiMode === "card") {
 					// Reopening during the exit animation starts a fresh plugin view.
 					// Going to a child page and back stays in the same visit.
-					if (desktop && uiMode === "card") setWorkbenchVisit(n => n + 1);
+					setWorkbenchVisit(n => n + 1);
 				}
 				setMenuSession(null);
 				setCardEntry("");
@@ -1211,6 +1243,9 @@
 				setError("");
 				setCardImportStatus("");
 				setPicking(true);
+				loadPickerCards();
+			}
+			function loadPickerCards() {
 				setCardsLoading(true);
 				// Agent tools and external file edits do not emit browser-local data events.
 				void call("listCards").then(function (result) {
@@ -1221,7 +1256,9 @@
 			}
 			function closePicker(navigate) {
 				if (busy || workbenchLaunching.current) return;
+				cancelPendingNew();
 				workbenchHome.current = null;
+				workbenchSession.current.open = false;
 				nativeDismiss.current?.("picker", navigate !== true);
 				cardBatch.reset();
 				setPendingChatImport(null);
@@ -1390,11 +1427,28 @@
 					throw err;
 				}
 			}
-			async function openSavedConversation(item, signal) {
+			async function openSavedConversation(item) {
+				sidebarStartupHandled = true;
+				savedOpenRef.current?.abort();
+				const controller = new AbortController();
+				savedOpenRef.current = controller;
+				const { signal } = controller;
+				const play = isPlayMode(item.mode);
+				const messageCount = item.preview?.messageCount ?? 0;
+				const checkBeforeOpen = play && item.requestMode !== "sillytavern"
+					&& messageCount <= 1 && summaries[item.sessionId]?.blank !== true;
+				let openingError;
+				if (checkBeforeOpen) {
+					// Selecting a cold Session closes its interrupted turn. Give Tavern a
+					// chance to finish the reserved opening while it is still writable.
+					try { await call("ensureOpening", { sessionId: item.sessionId }, { signal }); }
+					catch (error) { openingError = error; }
+				}
 				await openSessionWhenReady(item.sessionId, signal);
 				signal?.throwIfAborted();
-				if (summaries[item.sessionId]?.blank || (isPlayMode(item.mode) && (item.preview?.messageCount ?? 0) === 0)) {
-					await call("ensureOpening", { sessionId: item.sessionId });
+				if (openingError) throw openingError;
+				if (summaries[item.sessionId]?.blank || play) {
+					await call("ensureOpening", { sessionId: item.sessionId }, { signal });
 					signal?.throwIfAborted();
 					liveTavernView.invalidate(item.sessionId);
 				}
@@ -1457,6 +1511,7 @@
 					else (pending.selectedResources || []).forEach(function (resource) { props.appendMention(pending.sessionId, resource.kind, resource.path, resource.title); });
 				} else if (typeof props.openConversationSettingsTab === "function") props.openConversationSettingsTab(pending.sessionId);
 				if (pending.targetMode !== "card") {
+                    playPrewarmRef.current.cancel();
                     const id = openingPicker && openingPicker.preparationId;
                     setOpeningPicker(null);
                     if (id) void call("releaseOpeningPreparation", { id: id }).catch(function () {});
@@ -1470,7 +1525,7 @@
                 trace: stage => openingPerformance.begin(stage),
 				archiveCurrent: archiveCurrentBlankSession,
 				resolveWorkspace: async function (request) {
-					if (request.kind !== "card") return playWorkspaceResolverRef.current();
+					if (request.kind !== "card") return playWorkspaceResolverRef.current(request, { workspaceId: request.workspaceId });
 					const resourceRoot = await call("getResourceWorkspace");
 					const resourceWorkspace = await props.workspaces.create({ path: resourceRoot.path });
 					return resourceWorkspace.workspaceId;
@@ -1680,6 +1735,11 @@
 			// from: a start that is not the 游戏准备 page's ({preparationId, replaces, onCreated(created)}: a card's opening page on the
 			// stage); its failure is thrown to the caller and the page stays where it is.
 			async function newConversation(card, requestedMode, openingId, userName, initialMessage, from) {
+				if (playStartInProgress.current) {
+					if (from && from.preparationId) throw new Error((globalThis.__dshTavernT?.("sidebar.80673462") ?? "正在处理别的操作，请稍候再开始"));
+					return;
+				}
+				playStartInProgress.current = true;
 				const targetMode = requestedMode || (uiMode === "play" ? playModeOfCard(card) : "card");
 				const startedAt = Date.now();
                 const timing = openingPerformance.begin("startClick");
@@ -1693,9 +1753,8 @@
 					const resolvedUserName = String(userName || "").trim();
 					let preparedWorkspaceId = "";
 					try {
-						try { preparedWorkspaceId = await timing.measure("claimPrewarm", () => playPrewarmRef.current.claim(card && card.path)); }
-						catch (prewarmError) { console.warn("dsh-tavern: 工作区预热不可用，改为正常创建", prewarmError); }
-						created = await conversationLifecycle.start({ kind: "play", targetMode: targetMode, card: card, preparationId: previousOpeningPicker && previousOpeningPicker.preparationId || "", openingId: openingId || "", userName: resolvedUserName, preparedWorkspaceId: preparedWorkspaceId });
+						preparedWorkspaceId = await timing.measure("claimPrewarm", () => playPrewarmRef.current.claim(card && card.path, { sessionId: current, workspaceId: workspaceId }));
+						created = await conversationLifecycle.start({ kind: "play", targetMode: targetMode, card: card, preparationId: previousOpeningPicker && previousOpeningPicker.preparationId || "", openingId: openingId || "", userName: resolvedUserName, preparedWorkspaceId: preparedWorkspaceId, workspaceId: workspaceId });
 					} finally {
 						// Release the script owner before /trigger waits for its MVU initialization.
 						tavernSessionTransition.end();
@@ -1713,8 +1772,22 @@
 					}
 					successful = true;
 					console.info("dsh-tavern: 开始游戏完成", (Date.now() - startedAt) + "ms", preparedWorkspaceId ? "工作区已就绪" : "即时创建");
-				} catch (err) { if (!created && !from) setOpeningPicker(previousOpeningPicker); setError((created ? (globalThis.__dshTavernT?.("sidebar.72cd5eba") ?? "游戏已创建，开局消息发送失败：") : String(err && err.phase || (globalThis.__dshTavernT?.("sidebar.ab35f0de") ?? "创建对话")) + (globalThis.__dshTavernT?.("common.8703d7ba") ?? "失败：")) + String(err && err.message || err)); if (initialMessage || (from && from.preparationId)) throw err; }
-				finally { timing.finish(successful); setBusy(false); }
+				} catch (err) {
+					if (!created && err && err.code === "TAVERN_PREWARM_OWNER_CHANGED") {
+						const preparationIds = new Set();
+						for (const picker of [previousOpeningPicker, openingPicker]) {
+							const id = picker && picker.preparationId;
+							if (id) preparationIds.add(id);
+						}
+						setOpeningPicker(null);
+						if (typeof call === "function") {
+							for (const id of preparationIds) void call("releaseOpeningPreparation", { id: id }).catch(function () {});
+						}
+					} else if (!created && !from) setOpeningPicker(previousOpeningPicker);
+					setError((created ? (globalThis.__dshTavernT?.("sidebar.72cd5eba") ?? "游戏已创建，开局消息发送失败：") : String(err && err.phase || (globalThis.__dshTavernT?.("sidebar.ab35f0de") ?? "创建对话")) + (globalThis.__dshTavernT?.("common.8703d7ba") ?? "失败：")) + String(err && err.message || err));
+					if (initialMessage || (from && from.preparationId)) throw err;
+				}
+				finally { playStartInProgress.current = false; timing.finish(successful); setBusy(false); }
 			}
 			// toOpening: the player asked for a new game on the stage (its title page's 新游戏 on a saved chat), so a card with an
 			// opening page enters it at once instead of at its title page.
@@ -1772,7 +1845,7 @@
                 const timing = typeof openingPerformance !== "undefined" ? openingPerformance.begin("preparePreview") : null;
                 let successful = false;
 				let preparationId = "";
-				playPrewarmRef.current.begin({ key: card.path, kind: "play" });
+				playPrewarmRef.current.begin({ key: card.path, kind: "play", sessionId: current, workspaceId: workspaceId });
 				try {
 					setOpeningPicker({ card, openings: [], index: 0, preparing: true, replaces: replaces || null });
 					const response = await call("getCardOpenings", { previewTransport: "deferred-v1", path: card.path });
@@ -1989,7 +2062,7 @@
 				return (globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.e1ed5450", { p0: item.cardName }) : (item.cardName + "的新对话"));
 			}
 			async function switchMode(nextMode, showPanel) {
-				playPrewarmRef.current.cancel();
+				cancelPendingNew();
 				setUiMode(nextMode); setPicking(false); setMenuSession(null);
 				// Back to the conversation last used in that mode, not the newest created (#220).
 				const first = unarchivedHistory.filter(function (item) {
@@ -1998,8 +2071,8 @@
 					return item.requestMode !== "sillytavern";
 				}).reduce(function (best, item) { return !best || tavernHistoryActivity(item, summaries) > tavernHistoryActivity(best, summaries) ? item : best; }, null);
 				if (first) {
-					try { await openSessionWhenReady(first.sessionId); }
-					catch (err) { setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.e1f9aabb", { p0: String(err && err.message || err) }) : ("打开 Session 失败：" + String(err && err.message || err)))); }
+					try { await openSavedConversation(first); }
+					catch (err) { if (err?.name !== "AbortError") setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.e1f9aabb", { p0: String(err && err.message || err) }) : ("打开 Session 失败：" + String(err && err.message || err)))); }
 				}
 				else if (nextMode.startsWith("task:")) {
 					const targetEntry = pluginModeTabs.find(function (entry) { return "task:" + entry.task === nextMode; }) || null;
@@ -2023,14 +2096,14 @@
 				}, null);
 				if (!fallback) return;
 				const cancel = afterInitialSessionOpen(props.sessions, current, () => {
-					openSessionWhenReady(fallback.sessionId).catch(function (err) { setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.cc7f4261", { p0: String(err && err.message || err) }) : ("打开上一局失败：" + String(err && err.message || err)))); });
+					openSavedConversation(fallback).catch(function (err) { if (err?.name !== "AbortError") setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.cc7f4261", { p0: String(err && err.message || err) }) : ("打开上一局失败：" + String(err && err.message || err)))); });
 				});
 				if (cancel) prefetchStoryOnSwitch(fallback.sessionId);
 				return cancel;
 			}, [history, unarchivedHistory, current, busy, picking, pendingOpen]);
 
 			async function switchToPlay(showPanel) {
-				playPrewarmRef.current.cancel();
+				cancelPendingNew();
 				setUiMode("play"); setPicking(false); setMenuSession(null); setBusy(true); setError("");
                 if (openingPicker) {
                     showPanel?.("picker"); setPicking(true); setBusy(false); return;
@@ -2040,8 +2113,8 @@
 						return isPlayMode(item.mode) && item.requestMode !== "sillytavern";
 					});
 					if (!target) { showPanel?.("picker"); props.sessions.clear(); openPicker(); return; }
-					if (target.sessionId !== current) await openSessionWhenReady(target.sessionId);
-				} catch (err) { setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.70abc4f1", { p0: String(err && err.message || err) }) : ("切换对话列表失败：" + String(err && err.message || err)))); }
+					if (target.sessionId !== current) await openSavedConversation(target);
+				} catch (err) { if (err?.name !== "AbortError") setError((globalThis.__dshTavernT ? globalThis.__dshTavernT("sidebar.70abc4f1", { p0: String(err && err.message || err) }) : ("切换对话列表失败：" + String(err && err.message || err)))); }
 				finally { setBusy(false); }
 			}
             async function rescueConversation(item) {
@@ -2205,10 +2278,27 @@
 				return typeof Icon === "function" ? h(Icon, { size: size }) : fallback;
 			};
 			function newFromCollapsedSidebar() {
+				const sessionId = workbenchSession.current.id;
+				const opener = newBtnTextRef.current?.closest("button");
+				if (uiMode === "card") {
+					pickerOpener.current = opener;
+					if (picking) {
+						setMenuSession(null);
+						setCardEntry("");
+						setMoreWorkbenchTasksOpen(false);
+						setError("");
+						setCardImportStatus("");
+					}
+				}
 				props.toggleSidebar();
-				window.setTimeout(function () {
+				cancelPendingNew();
+				pendingExpandRef.current = true;
+				pendingNewRef.current = window.setTimeout(function () {
+					pendingNewRef.current = null;
+					pendingExpandRef.current = false;
 					if (activePluginMode) launchPluginMode(activePluginMode);
-					else openPicker();
+					else if (workbenchSession.current.open) loadPickerCards();
+					else if (workbenchSession.current.id === sessionId) openPicker(opener);
 				}, 180);
 			}
 			const collapsedSidebar = collapsed ? h(React.Fragment, null,
@@ -2282,7 +2372,7 @@
 			async function openHistoryItem(item) {
 				setMenuSession(null);
 				try { await openSidebarConversation(item); }
-				catch (err) { setError(String(err && err.message || err)); }
+				catch (err) { if (err?.name !== "AbortError") setError(String(err && err.message || err)); }
 			}
 			// 先展示索引里已有的预览，旧数据在后台补齐后就地替换。
 			function historyPreview(item, summary) {
@@ -2672,7 +2762,7 @@
 					pickingPlayChat ? null : h(HistoryManagerCheck, { className: "dsh-tavern-history-manager-select-all", label: (globalThis.__dshTavernT?.("sidebar.d96a34b4") ?? "全选筛选结果"), disabled: busy || !managerVisible.length, checked: allVisibleSelected ? true : someVisibleSelected ? "mixed" : false,
 						onToggle: () => setSelectedChats(allVisibleSelected ? [] : managerVisible.map(item => item.chatId)) },
 						(globalThis.__dshTavernT?.("common.3e44b2a9") ?? "全选")),
-					h(packUi.PackSearchBox, { className: "dsh-tavern-history-manager-search", value: managerQuery, placeholder: (globalThis.__dshTavernT?.("sidebar.a89c91c2") ?? "搜索对话"), label: (globalThis.__dshTavernT?.("sidebar.11b93c0d") ?? "搜索会话"), onChange: setManagerQuery }),
+					h(packUi.PackSearchBox, { panel: true, className: "dsh-tavern-history-manager-search", value: managerQuery, placeholder: (globalThis.__dshTavernT?.("sidebar.a89c91c2") ?? "搜索对话"), label: (globalThis.__dshTavernT?.("sidebar.11b93c0d") ?? "搜索会话"), onChange: setManagerQuery }),
 					h("div", { className: "dsh-tavern-history-manager-filters" },
 						managerCardOptions.length ? h(HistoryCardFilter, { options: managerCardOptions, value: managerCardFilter, onChange: setManagerCardFilter }) : null,
 						h(InlineMenu, { name: (globalThis.__dshTavernT?.("sidebar.fe317271") ?? "按状态筛选"), controlClassName: "dsh-tavern-history-card-trigger", options: historyStatusOptions, value: managerStatusFilter, onCommit: setManagerStatusFilter }))),
@@ -2856,6 +2946,11 @@
 				...pluginWorkbenchTasks.filter(entry => !entry.modeTab)
 			].sort((a, b) => a.order - b.order);
 			const workbenchOpen = !collapsed && picking && uiMode === "card";
+			// Expansion can reopen the picker without openPicker. Keep the exiting key until the next opening edge.
+			const sessionId = workbenchSession.current.id + Number(workbenchOpen && !workbenchSession.current.open);
+			React.useLayoutEffect(function () {
+				workbenchSession.current = { open: workbenchOpen, id: sessionId };
+			}, [workbenchOpen, sessionId]);
 			const workbenchPresence = typeof useLeavingPresence === "function" ? useLeavingPresence(workbenchOpen, 120) : { mounted: workbenchOpen, leaving: false };
 			const playPickerVisible = !collapsed && picking && uiMode === "play" && !cardUpdate.open;
 			const playPickerPresence = typeof useLeavingPresence === "function" ? useLeavingPresence(playPickerVisible, 120) : { mounted: playPickerVisible, leaving: false };
@@ -2875,7 +2970,7 @@
 						opener.focus({ preventScroll: true });
 					}
 				};
-			}, [activePicker]);
+			}, [activePicker, sessionId]);
 			React.useLayoutEffect(function () {
 				if (activePicker !== playPanel || !browsingCards) return;
 				const panel = playPanel.current;
@@ -2883,7 +2978,7 @@
 			}, [activePicker, browsingCards]);
 			React.useLayoutEffect(function () {
 				if (workbenchOpen) focusWorkbenchDialog(workbenchPanel.current);
-			}, [workbenchOpen, cardEntry, taskRenderer]);
+			}, [workbenchOpen, sessionId, cardEntry, taskRenderer]);
 			function pickerDialogKeys(event) {
 				const panel = event.currentTarget;
 				const dialogSelector = '[role="dialog"], [role="alertdialog"], dialog';
@@ -2917,7 +3012,7 @@
 				}
 			}
 			// Rotate the actions when the renderer or page changes, even when the renderer stays mounted.
-			const homeScope = React.useMemo(() => ({}), [workbenchOpen, cardEntry, taskRenderer]);
+			const homeScope = React.useMemo(() => ({}), [workbenchOpen, sessionId, cardEntry, taskRenderer]);
 			React.useLayoutEffect(function () {
 				workbenchHome.current = workbenchOpen && !cardEntry && !busy ? { scope: homeScope, tasks: workbenchTasks, closePicker, newCardConversation } : null;
 				return () => { workbenchHome.current = null; };
@@ -3242,7 +3337,7 @@
 				),
 				!collapsed ? historyManagerPanel : null,
 				!collapsed && (openingPicker || (picking && uiMode === "play") || playPickerPresence.leaving) ? portalOverlay(h("div", { key: "play-picker", className: "dsh-tavern-picker-overlay", "data-leaving": playPickerPresence.leaving ? "true" : undefined, "aria-hidden": playPickerPresence.leaving ? true : undefined, style: { display: playPickerPresence.mounted ? undefined : "none" }, onMouseDown: function (event) { if (!playPickerPresence.leaving && event.target === event.currentTarget) closePicker(); } }, playPickerPresence.leaving && lastPlayPickerRef.current ? lastPlayPickerRef.current : (lastPlayPickerRef.current = playPicker))) : null,
-                workbenchPresence.mounted ? portalOverlay(h("div", { key: "card-picker", className: "dsh-tavern-picker-overlay", "data-leaving": workbenchPresence.leaving ? "true" : undefined, "aria-hidden": workbenchPresence.leaving ? true : undefined, onMouseDown: function (event) { if (!workbenchPresence.leaving && event.target === event.currentTarget) closePicker(); } }, workbenchPresence.leaving && lastCardPickerRef.current ? lastCardPickerRef.current : (lastCardPickerRef.current = cardPicker))) : null,
+                workbenchPresence.mounted ? portalOverlay(h("div", { key: "card-picker-" + sessionId, className: "dsh-tavern-picker-overlay", inert: workbenchPresence.leaving, "data-leaving": workbenchPresence.leaving ? "true" : undefined, "aria-hidden": workbenchPresence.leaving ? true : undefined, onMouseDown: function (event) { if (!workbenchPresence.leaving && event.target === event.currentTarget) closePicker(); } }, workbenchPresence.leaving && lastCardPickerRef.current ? lastCardPickerRef.current : (lastCardPickerRef.current = cardPicker))) : null,
 				cardZipImport ? cardZipImport.element : null
 			));
 		}
